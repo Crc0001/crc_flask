@@ -1,5 +1,6 @@
 import json
 import re
+from types import SimpleNamespace
 from urllib.parse import urlencode
 
 import requests
@@ -7,31 +8,44 @@ from flask import (
     Blueprint,
     abort,
     current_app,
+    redirect,
     render_template,
     request,
     url_for,
 )
 from sqlalchemy import func, or_
-from sqlalchemy.dialects.mysql import match
 from sqlalchemy.orm import load_only, selectinload
 
 from app.config import APP_ROLE
 from app.extensions import db
 from app.models import BacdiveRecord, BacdiveStrainMatch, SilvaSsuSequence, Strain, StrainMedium
+from app.services.knowledge_search import (
+    FULLTEXT_COLUMN_NAMES,
+    MAX_QUERY_LENGTH,
+    fulltext_query as _fulltext_query,
+    paginate_search,
+    sanitize_fulltext_query as _sanitize_fulltext_query,
+    search_candidates as _search_candidates,
+    validate_search_terms,
+)
 
 
 strain_showcase_bp = Blueprint("strain_showcase", __name__, url_prefix="/strain_showcase")
 
 # 与数据库 ngram 全文索引 ft_bacdive_search 保持一致的列（缺列会报 "Can't find FULLTEXT index"）
-_BACDIVE_FT_COLUMNS = (
-    BacdiveRecord.species_name,
-    BacdiveRecord.species_name_zh,
-    BacdiveRecord.full_scientific_name,
-    BacdiveRecord.strain_designation,
-    BacdiveRecord.dsm_number,
-    BacdiveRecord.description,
-    BacdiveRecord.keywords,
-)
+_BACDIVE_FT_COLUMNS = tuple(getattr(BacdiveRecord, name) for name in FULLTEXT_COLUMN_NAMES)
+
+
+@strain_showcase_bp.context_processor
+def _search_template_context():
+    return {"knowledge_query_max_length": MAX_QUERY_LENGTH}
+
+
+def _invalid_search_response(error):
+    return render_template(
+        "strain_showcase/client_error.html", message=str(error), heading="检索条件有误",
+        action_url=url_for("strain_showcase.index"), action_label="返回知识库",
+    ), 400
 
 # 列表页只加载必要列，避免把 description 等大字段全查出来
 _BACDIVE_LIST_COLUMNS = (
@@ -55,61 +69,6 @@ def _paginate_records(query, page, per_page):
         query.options(load_only(*_BACDIVE_LIST_COLUMNS))
         .paginate(page=page, per_page=per_page, error_out=False)
     )
-
-
-def _sanitize_fulltext_query(value):
-    """清洗全文检索查询串：去除布尔运算符等特殊字符，仅保留文字与数字"""
-    return " ".join(re.sub(r"[^\w\u4e00-\u9fff]+", " ", value).split())
-
-
-def _fulltext_query(query, query_text):
-    """基于 ngram 全文索引的子串搜索（中英文均可）"""
-    sanitized = _sanitize_fulltext_query(query_text)
-    if not sanitized:
-        return None
-    ft_expr = match(*_BACDIVE_FT_COLUMNS, against=sanitized, in_boolean_mode=True)
-    return query.filter(ft_expr)
-
-
-def _search_candidates(query_without_search, query_text):
-    """按优先级返回候选查询：快路径（精确/前缀，走 B 树索引）在前，全文检索兑底
-
-    注意：MySQL 上用 .like() 而非 .ilike()——ilike 会被编译成 lower(col)，导致索引失效；
-    表排序规则 utf8mb4_unicode_ci 本身不区分大小写，两者行为一致。
-    """
-    candidates = []
-    if query_text.isdigit():
-        # 纯数字：优先精确匹配 BacDive ID（唯一索引，瞬时）
-        candidates.append(
-            query_without_search.filter(BacdiveRecord.bacdive_id == int(query_text))
-        )
-    elif not re.search(r"[\u4e00-\u9fff]", query_text):
-        words = query_text.split()
-        if not any(ch in query_text for ch in ("%", "_", "\\")):
-            if len(words) == 1:
-                # 单个拉丁词：学名/全名/属名逐个做前缀匹配（单列 LIKE 才走索引，多列 OR 会全扫）
-                for column in (
-                    BacdiveRecord.species_name,
-                    BacdiveRecord.full_scientific_name,
-                    BacdiveRecord.genus_name,
-                ):
-                    candidates.append(
-                        query_without_search.filter(column.like(f"{words[0]}%"))
-                    )
-            elif len(words) > 1:
-                # 多个拉丁词：先按完整学名做前缀匹配（如 "Bacillus cereus"），未命中再走全文
-                phrase = " ".join(words)
-                for column in (
-                    BacdiveRecord.species_name,
-                    BacdiveRecord.full_scientific_name,
-                ):
-                    candidates.append(
-                        query_without_search.filter(column.like(f"{phrase}%"))
-                    )
-    ft_query = _fulltext_query(query_without_search, query_text)
-    if ft_query is not None:
-        candidates.append(ft_query)
-    return candidates
 
 
 def _static_image_url(path):
@@ -200,6 +159,8 @@ if APP_ROLE == "client":
         except requests.RequestException as exc:
             current_app.logger.warning("知识库代理失败（%s%s）: %s", base_url, path, exc)
             return None, "无法连接我方知识库服务，请稍后重试"
+        if resp.status_code == 404:
+            abort(404)
         if resp.status_code == 401:
             return None, "我方知识库服务鉴权失败（机器令牌无效）"
         try:
@@ -209,10 +170,24 @@ if APP_ROLE == "client":
             return None, "我方知识库服务返回内容无法解析"
         if not payload.get("success"):
             return None, payload.get("message") or "知识库查询失败"
+        from app.services.private_knowledge import localize_batch
+        record = payload.get("record") or {}
+        if record.get("kind") == "batch":
+            localize_batch(record)
+        for batch in record.get("culture_batches", []) + record.get("batches", []):
+            localize_batch(batch)
+        for batch in payload.get("local_records", []):
+            localize_batch(batch)
+        for strain in record.get("environment_strains", []):
+            strain["detail_url"] = url_for("strain_showcase.environment_detail", strain_id=strain["id"])
         return payload, None
 
     @strain_showcase_bp.route("/", methods=["GET"])
     def index():
+        try:
+            validate_search_terms(request.args)
+        except ValueError as exc:
+            return _invalid_search_response(exc)
         payload, error = _knowledge_api(
             "/api/v1/knowledge/search",
             {key: value for key, value in request.args.items()},
@@ -223,13 +198,13 @@ if APP_ROLE == "client":
         records = payload.get("records") or []
         page = int(payload.get("page") or 1)
         pages = int(payload.get("pages") or 1)
-        total = int(payload.get("total") or 0)
+        total = int(payload.get("total") or 0) + int(payload.get("local_total") or 0)
         page_start = max(1, page - 2)
         page_end = min(pages, page + 2)
         query_pairs = [
             (key, value) for key, value in request.args.items() if key != "page"
         ]
-        query_string = ("&" + urlencode(query_pairs)) if query_pairs else ""
+        query_string = urlencode(query_pairs)
         return render_template(
             "strain_showcase/client_index.html",
             records=records,
@@ -239,6 +214,9 @@ if APP_ROLE == "client":
             page_range=range(page_start, page_end + 1),
             query_string=query_string,
             filters=request.args,
+            local_records=payload.get("local_records", []),
+            private_stats=payload.get("private_stats") or {},
+            private_kind=payload.get("private_kind") or "all",
         )
 
     @strain_showcase_bp.route("/<int:record_id>")
@@ -253,8 +231,10 @@ if APP_ROLE == "client":
 
     @strain_showcase_bp.route("/environment/<int:strain_id>")
     def environment_detail(strain_id):
-        # 客户库不含环境菌种数据，该入口在 client 模式不提供
-        abort(404)
+        payload, error = _knowledge_api(f"/api/v1/knowledge/private/strains/{strain_id}")
+        if error:
+            return render_template("strain_showcase/client_error.html", message=error), 502
+        return render_template("strain_showcase/private_detail.html", item=payload["record"])
 
 else:
     # ------------------------------------------------------------------
@@ -263,13 +243,35 @@ else:
 
     @strain_showcase_bp.route("/", methods=["GET"])
     def index():
-        query_text = request.args.get("q", "").strip()
+        from app.services.private_knowledge import (
+            batch_code_pagination, batch_reference_counts, batch_summary, local_batch_matches,
+            private_counts, private_search)
+        try:
+            query_text, genus = validate_search_terms(request.args)
+        except ValueError as exc:
+            return _invalid_search_response(exc)
         domain = request.args.get("domain", "").strip()
         type_strain = request.args.get("type_strain", "").strip().lower()
-        genus = request.args.get("genus", "").strip()
         environment_only = request.args.get("environment_only") == "1"
-        page = request.args.get("page", 1, type=int)
+        page = max(request.args.get("page", 1, type=int), 1)
         per_page = 24
+
+        if environment_only:
+            payload = private_search({**request.args, "per_page": per_page})
+            page, pages = payload["page"], payload["pages"]
+            pagination = SimpleNamespace(total=payload["total"], page=page, pages=pages,
+                                         has_prev=page > 1, has_next=page < pages,
+                                         prev_num=page - 1, next_num=page + 1)
+            page_range, total_pages, start_page, end_page = _page_window(pagination)
+            return render_template(
+                "strain_showcase/index.html", records=[], pagination=pagination,
+                environment_by_record={}, batch_counts_by_species={},
+                local_records=payload["records"], local_total=0,
+                stats={"private": payload["private_stats"]},
+                filters={"q": query_text, "genus": genus, "domain": "", "type_strain": "",
+                         "environment_only": True, "private_kind": payload["kind"]},
+                page_range=page_range, total_pages=total_pages,
+                start_page=start_page, end_page=end_page)
 
         query = BacdiveRecord.query
 
@@ -279,31 +281,22 @@ else:
             query = query.filter(BacdiveRecord.type_strain == type_strain)
         if genus:
             query = query.filter(BacdiveRecord.genus_name.like(f"%{genus}%"))
-        if environment_only:
-            query = query.join(BacdiveStrainMatch).distinct()
 
         query_without_search = query
 
-        if query_text:
-            pagination = None
-            for candidate in _search_candidates(query_without_search, query_text):
-                pagination = _paginate_records(
-                    candidate.order_by(BacdiveRecord.bacdive_id.asc()), page, per_page
-                )
-                if pagination.total:
-                    break
-            if pagination is None:
-                pagination = _paginate_records(
-                    query_without_search.order_by(BacdiveRecord.bacdive_id.asc()),
-                    page,
-                    per_page,
-                )
+        batch_page = batch_code_pagination(request.args, per_page)
+        if batch_page is not None:
+            pagination = batch_page
+        elif query_text:
+            pagination = paginate_search(query_without_search, query_text, page, per_page,
+                                         list_columns=_BACDIVE_LIST_COLUMNS)
         else:
             pagination = _paginate_records(
                 query_without_search.order_by(BacdiveRecord.bacdive_id.asc()), page, per_page
             )
 
-        record_ids = [record.id for record in pagination.items]
+        records = pagination.items if batch_page is None else []
+        record_ids = [record.id for record in records]
         environment_by_record = {}
         if record_ids:
             matches = (
@@ -316,6 +309,8 @@ else:
                     environment_by_record.setdefault(match.bacdive_record_id, match.strain)
 
         page_range, total_pages, start_page, end_page = _page_window(pagination)
+        local_items = ([batch_summary(batch) for batch in batch_page.items]
+                       if batch_page is not None else local_batch_matches(request.args))
         stats = {
             "records": db.session.query(func.count(BacdiveRecord.id)).scalar() or 0,
             "type_strains": (
@@ -324,17 +319,18 @@ else:
                 .scalar()
                 or 0
             ),
-            "environment_records": (
-                db.session.query(func.count(func.distinct(BacdiveStrainMatch.bacdive_record_id))).scalar()
-                or 0
-            ),
+            "private": private_counts(),
         }
 
         return render_template(
             "strain_showcase/index.html",
-            records=pagination.items,
+            records=records,
             pagination=pagination,
             environment_by_record=environment_by_record,
+            batch_counts_by_species=batch_reference_counts(
+                [record.species_name for record in records]),
+            local_records=local_items if batch_page is not None or page == 1 else [],
+            local_total=0 if batch_page is not None else len(local_items),
             stats=stats,
             filters={
                 "q": query_text,
@@ -342,6 +338,7 @@ else:
                 "type_strain": type_strain,
                 "genus": genus,
                 "environment_only": environment_only,
+                "private_kind": "all",
             },
             page_range=page_range,
             total_pages=total_pages,
@@ -351,6 +348,7 @@ else:
 
     @strain_showcase_bp.route("/<int:record_id>")
     def detail(record_id):
+        from app.services.private_knowledge import related_batches
         record = BacdiveRecord.query.options(
             selectinload(BacdiveRecord.environment_matches).selectinload(BacdiveStrainMatch.strain)
         ).filter_by(id=record_id).first_or_404()
@@ -410,6 +408,7 @@ else:
             strain_history=_parse_json_text(record.strain_history),
             environment_strains=environment_strains,
             static_image_url=_static_image_url,
+            culture_batches=related_batches(record.species_name),
         )
 
     @strain_showcase_bp.route("/environment/<int:strain_id>")
@@ -417,12 +416,64 @@ else:
         strain = Strain.query.filter_by(id=strain_id, is_active=True).first()
         if not strain:
             abort(404)
-        record = (
-            BacdiveRecord.query.join(BacdiveStrainMatch)
-            .filter(BacdiveStrainMatch.strain_id == strain.id)
-            .order_by(BacdiveRecord.bacdive_id)
-            .first()
-        )
+        record = (db.session.query(BacdiveRecord.id).join(BacdiveStrainMatch)
+                  .filter(BacdiveStrainMatch.strain_id == strain.id)
+                  .order_by(BacdiveRecord.bacdive_id).first())
         if record:
             return detail(record.id)
-        abort(404)
+        from app.services.private_knowledge import related_batches
+        local_record = {"species_name": strain.scientific_name, "species_name_zh": strain.name,
+                        "strain_designation": strain.strain_code, "domain_name": strain.category or "本地菌株",
+                        "ncbi_matching_level": "本地私有资料", "bacdive_id": None}
+        return render_template("strain_showcase/detail.html", record=local_record,
+                               taxonomy=[("学名", strain.scientific_name)], strain_history=None,
+                               environment_strains=[strain],
+                               culture_batches=related_batches(strain.scientific_name, by_scientific_name=True),
+                               silva_sequences=[], data_sections=[], static_image_url=_static_image_url)
+
+
+@strain_showcase_bp.route("/private")
+def private_index():
+    return redirect(url_for("strain_showcase.index", q=request.args.get("q", ""), environment_only="1"))
+
+
+@strain_showcase_bp.route("/private/batches/<int:batch_id>")
+def batch_detail(batch_id):
+    if APP_ROLE == "client":
+        payload, error = _knowledge_api(f"/api/v1/knowledge/private/batches/{batch_id}", dict(request.args))
+        if error:
+            return render_template("strain_showcase/client_error.html", message=error), 502
+    else:
+        from app.services.private_knowledge import batch_detail_payload
+        payload = batch_detail_payload(batch_id, request.args)
+    batch = payload["record"]
+    if batch.get("reference_record_id"):
+        return redirect(url_for("strain_showcase.detail", record_id=batch["reference_record_id"],
+                                batch=batch_id,
+                                _anchor=f"culture-batch-{batch_id}"))
+    from app.services.private_knowledge import local_record
+    record = local_record(batch)
+    if APP_ROLE == "client":
+        record.update(culture_batches=[batch], environment_strains=batch.get("same_species_strains", []),
+                      data_sections=[], taxonomy=[], silva_sequences=[])
+        return render_template("strain_showcase/client_detail.html", record=record,
+                               force_research=True)
+    ids = [strain["id"] for strain in batch.get("same_species_strains", [])]
+    legacy = Strain.query.options(
+        selectinload(Strain.growth_cycles),
+        selectinload(Strain.media_links).selectinload(StrainMedium.medium),
+        selectinload(Strain.morphology), selectinload(Strain.sources),
+        selectinload(Strain.strain_16s_records)).filter(Strain.id.in_(ids)).all() if ids else []
+    return render_template("strain_showcase/detail.html", record=record,
+                           taxonomy=[("域", record["domain_name"]), ("属", record["genus_name"]),
+                                     ("种", record["species_name"])],
+                           strain_history=None, environment_strains=legacy, silva_sequences=[], data_sections=[],
+                           culture_batches=[batch],
+                           static_image_url=_static_image_url, force_research=True)
+
+
+@strain_showcase_bp.route("/private/images/<int:image_id>")
+def private_media(image_id):
+    from app.services.private_knowledge import proxy_image, serve_image
+    return (proxy_image if APP_ROLE == "client" else serve_image)(
+        image_id, request.args.get("thumbnail") == "1")

@@ -15,21 +15,19 @@ from ultralytics import YOLO
 MODEL_PATH = Path(__file__).resolve().parents[1] / "weights" / "best.pt"
 HWISHAI_PROJECT_PATH = Path(os.environ.get(
     "HWISHAI_PATH",
-    str(Path(__file__).resolve().parents[2] / "HwishAI"),
+    str(Path(__file__).resolve().parents[2] / "HwishAI02"),
 ))
-# 分类器模型：默认使用新模型（bioclip_hc_euclidean_vit_b16 44类，448切片训练域，
-# 训练数据为原始皿切出的 448x448 切片，预处理统一压到 224x224）。
-# 需要切回旧模型（bioclip-2 + model_tuned 46类，整皿图训练域）时设置环境变量
-# HWISHAI_CLASSIFIER_MODEL=model_tuned。
+# 分类器模型：默认使用 HwishAI02/model_augmented（bioclip-2 + XGBoost，46类）。
+# 如需临时切换其他模型，可设置 HWISHAI_PATH 和 HWISHAI_CLASSIFIER_MODEL。
 HWISHAI_CLASSIFIER_MODEL = os.environ.get(
     "HWISHAI_CLASSIFIER_MODEL",
-    "bioclip_hc_euclidean_vit_b16",
+    "model_augmented",
 )
 HWISHAI_MODEL_DIR = HWISHAI_PROJECT_PATH / HWISHAI_CLASSIFIER_MODEL / "model"
 HWISHAI_EMBEDDINGS_DIR = HWISHAI_PROJECT_PATH / HWISHAI_CLASSIFIER_MODEL / "embeddings"
 HWISHAI_RESULTS_DIR = HWISHAI_PROJECT_PATH / HWISHAI_CLASSIFIER_MODEL / "results"
-# 旧模型（bioclip-2 系）：与训练脚本 train_classifier.py 相同的预处理
-LEGACY_MODEL_NAMES = {"model_tuned", "model"}
+# bioclip-2 系模型：使用与训练脚本一致的预处理
+LEGACY_MODEL_NAMES = {"model_augmented", "model_tuned", "model"}
 LEGACY_PREPROCESS = None  # 延迟导入 torchvision，避免无该依赖的老环境启动失败
 LOW_MATCH_THRESHOLD = 0.5
 CLASSIFIER_NAME_ALIASES = {

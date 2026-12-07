@@ -94,6 +94,7 @@ CREATE TABLE IF NOT EXISTS bacdive_strain_match (
 def main() -> int:
     from app import create_app
     from app.extensions import db
+    from app.services.knowledge_search import ensure_fulltext_index
 
     app = create_app()
     with app.app_context():
@@ -158,6 +159,8 @@ def main() -> int:
                     ALTER TABLE bacdive_record
                     ADD INDEX idx_bacdive_zh_review_status (species_name_zh_review_status)
                 """))
+
+            ensure_fulltext_index(conn)
 
             conn.execute(text("""
                 UPDATE bacdive_record

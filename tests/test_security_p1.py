@@ -7,10 +7,123 @@
 """
 import io
 
-from conftest import login, multipart_image
+import pytest
+
+from conftest import IS_VENDOR, VENDOR_TOKEN, login, multipart_image
 
 
 class TestCsrf:
+    @staticmethod
+    def _logged_in_raw_client(app, user):
+        raw = app.test_client()
+        raw.get("/login")
+        with raw.session_transaction() as session:
+            token = session["_csrf_token"]
+        response = raw.post("/login", data={
+            "username": user.username, "password": "TestPass123", "csrf_token": token,
+        })
+        assert response.status_code == 302
+        return raw, token
+
+    @pytest.mark.parametrize("endpoint,path", (
+        ("ai_detection.orb_detect", "/api/orb_detect"),
+        ("ai_detection.save_detection_report", "/api/save_detection_report"),
+    ))
+    @pytest.mark.parametrize("token_kind", ("missing", "wrong", "other_session", "non_ascii"))
+    def test_session_business_api_rejects_invalid_csrf_before_view(
+            self, app, temp_operator, monkeypatch, endpoint, path, token_kind):
+        raw, token = self._logged_in_raw_client(app, temp_operator)
+        invoked = []
+        monkeypatch.setitem(app.view_functions, endpoint, lambda: invoked.append(True) or {"success": True})
+        headers = {}
+        if token_kind == "wrong":
+            headers["X-CSRF-Token"] = "incorrect-token"
+        elif token_kind == "other_session":
+            other = app.test_client()
+            other.get("/login")
+            with other.session_transaction() as session:
+                headers["X-CSRF-Token"] = session["_csrf_token"]
+            assert headers["X-CSRF-Token"] != token
+        elif token_kind == "non_ascii":
+            headers["X-CSRF-Token"] = "非ASCII令牌"
+        response = raw.post(path, headers=headers)
+        assert response.status_code == 400
+        assert response.is_json and response.get_json()["success"] is False
+        assert invoked == []
+
+    def test_business_api_rejects_cross_site_even_with_valid_token(
+            self, app, temp_operator, monkeypatch):
+        raw, token = self._logged_in_raw_client(app, temp_operator)
+        invoked = []
+        monkeypatch.setitem(app.view_functions, "ai_detection.save_detection_report",
+                            lambda: invoked.append(True) or {"success": True})
+        response = raw.post("/api/save_detection_report", headers={
+            "X-CSRF-Token": token, "Sec-Fetch-Site": "cross-site", "Origin": "https://untrusted.example",
+        })
+        assert response.status_code == 403
+        assert response.is_json and response.get_json()["success"] is False
+        assert invoked == []
+
+    def test_https_frontend_http_upstream_accepts_valid_session_csrf(
+            self, app, temp_operator, monkeypatch):
+        raw, token = self._logged_in_raw_client(app, temp_operator)
+        invoked = []
+        monkeypatch.setitem(app.view_functions, "ai_detection.save_detection_report",
+                            lambda: invoked.append(True) or {"success": True})
+        # TLS terminates at the relay. No ProxyFix or forwarded-header trust is required.
+        response = raw.post("/api/save_detection_report", base_url="http://localhost", headers={
+            "Origin": "https://public-lab.example", "Sec-Fetch-Site": "same-origin",
+            "X-CSRF-Token": token,
+        })
+        assert response.status_code == 200 and response.get_json()["success"] is True
+        assert invoked == [True]
+
+        response = raw.post("/api/save_detection_report", headers={"Origin": "https://untrusted.example"})
+        assert response.status_code == 400 and response.get_json()["success"] is False
+        assert invoked == [True]
+
+    @pytest.mark.parametrize("transport", ("header", "form"))
+    def test_business_api_accepts_same_origin_csrf(
+            self, app, temp_operator, monkeypatch, transport):
+        raw, token = self._logged_in_raw_client(app, temp_operator)
+        invoked = []
+        monkeypatch.setitem(app.view_functions, "ai_detection.save_detection_report",
+                            lambda: invoked.append(True) or {"success": True})
+        headers = {"Origin": "http://localhost", "Sec-Fetch-Site": "same-origin"}
+        data = {}
+        if transport == "header":
+            headers["X-CSRF-Token"] = token
+        else:
+            data["csrf_token"] = token
+        response = raw.post("/api/save_detection_report", headers=headers, data=data)
+        assert response.status_code == 200 and response.get_json()["success"] is True
+        assert invoked == [True]
+
+    @pytest.mark.skipif(not IS_VENDOR, reason="vendor whitelist token is vendor-only")
+    def test_vendor_bearer_api_does_not_require_session_csrf(self, app):
+        raw = app.test_client()
+        response = raw.post("/api/v1/recognize", headers={
+            "Authorization": f"Bearer {VENDOR_TOKEN}", "Origin": "https://token-caller.example",
+        })
+        assert response.status_code == 200
+        assert "请上传图片" in response.get_json()["message"]
+
+    @pytest.mark.client
+    @pytest.mark.skipif(IS_VENDOR, reason="client forwarding is client-only")
+    def test_client_bearer_forwarding_remains_csrf_exempt(self, app, temp_operator, tiny_image):
+        from app.extensions import db
+        from app.models.user import User
+
+        token = "client-csrf-exempt-token"
+        with app.app_context():
+            db.session.get(User, temp_operator.id).set_api_token(token)
+            db.session.commit()
+        raw = app.test_client()
+        response = raw.post("/api/v1/recognize", headers={"Authorization": f"Bearer {token}"},
+                            data=multipart_image(tiny_image))
+        assert response.status_code == 502
+        assert "未配置" in response.get_json()["message"]
+
     def test_post_without_token_rejected(self, app, temp_operator):
         # 裸客户端：不注入 CSRF 头，也不带表单 token
         raw = app.test_client()
@@ -231,3 +344,132 @@ class TestCookieConfig:
 
         # 内网 HTTP 明文部署下 Secure 必须为 False，否则会话 Cookie 无法传输
         assert Config.SESSION_COOKIE_SECURE is False
+
+
+class TestUploadCleanupPreview:
+    def test_preview_defaults_to_no_candidates_and_protects_reference_groups(self, tmp_path):
+        import os
+        from scripts.preview_upload_cleanup import preview_files
+
+        static = tmp_path / "static"
+        for folder in ("uploads", "results", "maldi_uploads"):
+            (static / folder).mkdir(parents=True)
+        now = 2_000_000_000
+        filenames = {
+            "uploads/upload_111111111111.jpg": now - 90 * 86400,
+            "results/upload_111111111111_classified.jpg": now - 90 * 86400,
+            "uploads/upload_222222222222.jpg": now - 90 * 86400,
+            "results/upload_222222222222_classified.jpg": now - 90 * 86400,
+            "uploads/upload_333333333333.jpg": now - 90 * 86400,
+            "results/upload_333333333333_classified.jpg": now - 1 * 86400,
+            "uploads/culture-reference.jpg": now - 90 * 86400,
+        }
+        for name, modified in filenames.items():
+            path = static / name
+            path.write_bytes(b"fixture-image")
+            os.utime(path, (modified, modified))
+        references = {"https://lab.example/static/uploads/upload_111111111111.jpg"}
+        default = preview_files(static, references, now=now)
+        assert default["counts"].get("review_candidate", 0) == 0
+        assert default["candidates"] == []
+        assert default["deletion_supported"] is False
+        result = preview_files(static, references, older_than_days=30, now=now)
+        reasons = {item["path"]: item["reason"] for item in result["files"]}
+        assert reasons[str(static / "results/upload_111111111111_classified.jpg")] == "referenced_group"
+        assert result["counts"]["review_candidate"] == 2
+        assert result["counts"]["recent_group"] == 2
+        assert reasons[str(static / "uploads/culture-reference.jpg")] == "legacy_or_manual_asset"
+        for name, modified in filenames.items():
+            path = static / name
+            assert path.read_bytes() == b"fixture-image"
+            assert path.stat().st_mtime == modified
+
+    def test_reference_reader_queries_known_columns_without_bootstrapping(self, tmp_path):
+        import os
+        from sqlalchemy import create_engine, text
+        from scripts.preview_upload_cleanup import collect_references, preview_files
+
+        engine = create_engine("sqlite:///:memory:")
+        try:
+            with engine.begin() as connection:
+                connection.execute(text("CREATE TABLE detect_task (image_path TEXT, result_image_path TEXT)"))
+                connection.execute(text("INSERT INTO detect_task VALUES ('static/uploads/upload_aaaaaaaaaaaa.jpg', NULL)"))
+                connection.execute(text("CREATE TABLE knowledge_batch_image (storage_path TEXT, thumbnail_path TEXT, source_relative_path TEXT)"))
+                connection.execute(text("INSERT INTO knowledge_batch_image VALUES "
+                                        "('static/uploads/upload_bbbbbbbbbbbb.jpg', "
+                                        "'https://lab.example/static/uploads/upload_cccccccccccc.jpg', "
+                                        "'uploads/upload_dddddddddddd.jpg')"))
+            references, sources = collect_references(engine)
+            assert references == {"static/uploads/upload_aaaaaaaaaaaa.jpg",
+                                  "static/uploads/upload_bbbbbbbbbbbb.jpg",
+                                  "https://lab.example/static/uploads/upload_cccccccccccc.jpg",
+                                  "uploads/upload_dddddddddddd.jpg"}
+            assert sources == ["detect_task.image_path", "detect_task.result_image_path",
+                               "knowledge_batch_image.storage_path",
+                               "knowledge_batch_image.thumbnail_path",
+                               "knowledge_batch_image.source_relative_path"]
+            results = tmp_path / "results"
+            results.mkdir()
+            now = 2_000_000_000
+            for identifier in ("bbbbbbbbbbbb", "cccccccccccc", "dddddddddddd"):
+                path = results / f"upload_{identifier}_classified.jpg"
+                path.write_bytes(b"fixture-image")
+                os.utime(path, (now - 90 * 86400, now - 90 * 86400))
+            preview = preview_files(tmp_path, references, older_than_days=30, now=now)
+            assert preview["candidates"] == []
+            assert preview["counts"] == {"referenced_group": 3}
+            assert all(path.read_bytes() == b"fixture-image" for path in results.iterdir())
+        finally:
+            engine.dispose()
+
+    def test_nested_directories_are_not_traversed(self, tmp_path):
+        from scripts.preview_upload_cleanup import preview_files
+
+        nested = tmp_path / "uploads" / "dataset"
+        nested.mkdir(parents=True)
+        protected = nested / "upload_aaaaaaaaaaaa.jpg"
+        protected.write_bytes(b"reference-image")
+        result = preview_files(tmp_path, set(), older_than_days=1, now=2_000_000_000)
+        assert result["files_scanned"] == 0
+        assert result["skipped"][0]["reason"] == "link_or_directory"
+        assert protected.read_bytes() == b"reference-image"
+
+    @pytest.mark.parametrize("kind", ("file", "directory"))
+    def test_links_are_never_followed(self, tmp_path, kind):
+        from scripts.preview_upload_cleanup import preview_files
+
+        static = tmp_path / "static"
+        static.mkdir()
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        target = outside / "upload_aaaaaaaaaaaa.jpg"
+        target.write_bytes(b"reference-image")
+        try:
+            if kind == "directory":
+                (static / "uploads").symlink_to(outside, target_is_directory=True)
+            else:
+                (static / "uploads").mkdir()
+                (static / "uploads" / target.name).symlink_to(target)
+        except OSError:
+            pytest.skip("this Windows account cannot create symbolic links")
+        result = preview_files(static, set(), older_than_days=1, now=2_000_000_000)
+        assert result["files_scanned"] == 0
+        assert result["skipped"]
+        assert target.read_bytes() == b"reference-image"
+
+    def test_reference_scan_failure_produces_no_candidates_or_sensitive_error(self, monkeypatch, capsys):
+        import json
+        from types import SimpleNamespace
+        from scripts import preview_upload_cleanup
+
+        monkeypatch.setattr(preview_upload_cleanup.runpy, "run_path", lambda path: {
+            "Config": SimpleNamespace(SQLALCHEMY_DATABASE_URI="sqlite:///:memory:")})
+
+        def failed_scan(engine):
+            raise RuntimeError("sensitive-connection-value")
+
+        monkeypatch.setattr(preview_upload_cleanup, "collect_references", failed_scan)
+        assert preview_upload_cleanup.main([]) == 1
+        output = capsys.readouterr().out
+        assert "sensitive-connection-value" not in output
+        assert json.loads(output)["candidates"] == []

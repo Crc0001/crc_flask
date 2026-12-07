@@ -4,6 +4,7 @@ import secrets
 
 BASE_DIR = os.path.abspath(os.path.dirname(__file__))
 PROJECT_ROOT = os.path.dirname(BASE_DIR)
+VENDOR_API_SCOPES = frozenset({"recognize", "knowledge_search", "knowledge_detail"})
 
 # 双端模式：vendor=我方（本地模型+本地知识库）; client=客户（无模型，代理调用我方）
 APP_ROLE = (os.environ.get("HWISHAI_APP_ROLE") or "vendor").strip().lower()
@@ -59,19 +60,37 @@ def _parse_vendor_tokens(raw):
 
     支持：instance/config.py 里的 dict/JSON 字符串，
     或环境变量 HWISHAI_VENDOR_TOKENS 的 JSON：
-    {"<token>": "客户A", ...}
+    {"<token>": "客户A", ...}（旧格式授予全部接口权限），或
+    {"<token>": {"name": "客户A", "scopes": ["knowledge_search"]}}。
+    对象格式未配置 scopes 或配置为空列表时无接口权限；无效项不加入白名单。
     """
     if raw is None:
         return {}
-    if isinstance(raw, dict):
-        return {str(k): str(v) for k, v in raw.items() if k}
-    try:
-        data = json.loads(str(raw))
-        if isinstance(data, dict):
-            return {str(k): str(v) for k, v in data.items() if k}
-    except (TypeError, ValueError):
-        pass
-    return {}
+    if not isinstance(raw, dict):
+        try:
+            raw = json.loads(raw) if isinstance(raw, str) else None
+        except (TypeError, ValueError):
+            return {}
+    if not isinstance(raw, dict):
+        return {}
+
+    tokens = {}
+    for token, entry in raw.items():
+        if not isinstance(token, str) or not token or not token.isascii():
+            continue
+        if isinstance(entry, str):
+            tokens[token] = entry
+            continue
+        if not isinstance(entry, dict):
+            continue
+        name = entry.get("name", "未命名客户")
+        scopes = entry.get("scopes", [])
+        if not isinstance(name, str) or not isinstance(scopes, (list, tuple)):
+            continue
+        if any(not isinstance(scope, str) or scope not in VENDOR_API_SCOPES for scope in scopes):
+            continue
+        tokens[token] = {"name": name, "scopes": list(scopes)}
+    return tokens
 
 
 class Config:
@@ -85,7 +104,7 @@ class Config:
     SQLALCHEMY_DATABASE_URI_EXPLICIT = _explicit("SQLALCHEMY_DATABASE_URI")
     SQLALCHEMY_DATABASE_URI = _get(
         "SQLALCHEMY_DATABASE_URI",
-        "mysql+pymysql://root:123456@localhost/crc_ai",
+        "mysql+pymysql://hwishai_app@127.0.0.1/crc_ai",
     )
     SQLALCHEMY_TRACK_MODIFICATIONS = False
     SQLALCHEMY_ENGINE_OPTIONS = {"pool_pre_ping": True, "pool_recycle": 3600}
@@ -110,9 +129,10 @@ class Config:
     API_RECOGNIZE_RATE = _get_int_tuple("API_RECOGNIZE_RATE", (20, 60))
     # /api/v1/knowledge/*（每个调用方令牌）
     API_KNOWLEDGE_RATE = _get_int_tuple("API_KNOWLEDGE_RATE", (120, 60))
+    API_KNOWLEDGE_MEDIA_RATE = _get_int_tuple("API_KNOWLEDGE_MEDIA_RATE", (600, 60))
 
     # 生产启动（waitress）：客户机 8856 / 我方 8355
-    SERVER_HOST = _get("SERVER_HOST", "0.0.0.0")
+    SERVER_HOST = _get("SERVER_HOST", "127.0.0.1" if APP_ROLE == "vendor" else "0.0.0.0")
     SERVER_PORT = int(_get("SERVER_PORT", 8856 if APP_ROLE == "client" else 8355))
 
     # ---- client 模式：我方模型/知识库服务地址与机器令牌 ----

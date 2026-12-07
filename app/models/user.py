@@ -2,6 +2,7 @@ import hmac
 import secrets
 from datetime import datetime, timedelta
 
+from flask import current_app, has_request_context, request
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from app.extensions import db
@@ -140,6 +141,7 @@ FUNCTION_PERMISSIONS = {
     "analysis": "趋势分析",
     "strain_showcase": "知识库",
     "maldi_matching": "MALDI-TOF匹配",
+    "card_analysis": "耐药基因分析",
     "api_access": "远程调用API",
 }
 
@@ -147,7 +149,7 @@ FUNCTION_PERMISSIONS = {
 def default_role_permissions(include_maldi=False):
     codes = ["ai_detection", "strain_db", "analysis", "strain_showcase", "api_access"]
     if include_maldi:
-        codes.append("maldi_matching")
+        codes.extend(["maldi_matching", "card_analysis"])
     return codes
 
 
@@ -166,8 +168,19 @@ class RolePermission(db.Model):
 
 def get_role_permissions(role):
     """返回某角色已授权的功能码集合。"""
+    cache = None
+    if has_request_context():
+        key = (current_app._get_current_object(), db.engine, role)
+        # A role changed in this transaction stays uncached, including after rollback.
+        if key not in request.environ.get("hwishai.changed_role_permissions", ()):
+            cache = request.environ.setdefault("hwishai.role_permissions", {})
+            if key in cache:
+                return set(cache[key])
     rows = RolePermission.query.filter_by(role=role).all()
-    return {row.permission for row in rows}
+    permissions = {row.permission for row in rows}
+    if cache is not None:
+        cache[key] = frozenset(permissions)
+    return permissions
 
 
 def user_has_permission(user, code):
@@ -181,6 +194,10 @@ def user_has_permission(user, code):
 
 def set_role_permissions(role, codes):
     """整体替换某角色的功能权限集合。"""
+    if has_request_context():
+        key = (current_app._get_current_object(), db.engine, role)
+        request.environ.get("hwishai.role_permissions", {}).pop(key, None)
+        request.environ.setdefault("hwishai.changed_role_permissions", set()).add(key)
     RolePermission.query.filter_by(role=role).delete()
     for code in codes:
         if code in FUNCTION_PERMISSIONS:

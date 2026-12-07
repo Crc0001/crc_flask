@@ -46,7 +46,7 @@ def _visible_permissions():
     """按部署角色过滤功能权限列表（client 端无 MALDI）。"""
     items = []
     for code, label in FUNCTION_PERMISSIONS.items():
-        if code == "maldi_matching" and APP_ROLE != "vendor":
+        if code in ("maldi_matching", "card_analysis") and APP_ROLE != "vendor":
             continue
         items.append((code, label))
     return items

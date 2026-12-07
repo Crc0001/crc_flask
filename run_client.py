@@ -18,6 +18,7 @@ from waitress import serve
 
 from app import create_app
 from app.config import Config
+from app.services.connection_guard import create_guarded_server
 
 app = create_app()
 
@@ -46,4 +47,4 @@ if __name__ == "__main__":
     host = app.config.get("SERVER_HOST", "0.0.0.0")
     port = int(os.environ.get("SERVER_PORT") or app.config.get("SERVER_PORT", 8856))
     print(f"[HwishAI] client 服务启动: http://{host}:{port}", flush=True)
-    serve(app, host=host, port=port, threads=8, channel_timeout=300)
+    serve(app, host=host, port=port, threads=8, _server=create_guarded_server)

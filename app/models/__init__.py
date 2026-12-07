@@ -14,6 +14,7 @@ from .strain import (
 from .maldi_reference import MaldiReference
 from .bacdive import BacdiveRecord, BacdiveStrainMatch
 from .silva import SilvaSsuSequence
+from .culture_batch import CultureBatch, BatchObservation, BatchImage
 from .user import (
     AuditLog,
     FUNCTION_PERMISSIONS,

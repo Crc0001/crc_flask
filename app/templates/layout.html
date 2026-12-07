@@ -6,7 +6,7 @@
     <meta name="csrf-token" content="{{ csrf_token() }}">
     <title>{% block title %}AI 菌种分析系统{% endblock %}</title>
 
-    <script>
+    <script nonce="{{ csp_nonce() }}">
     // 全局 fetch 安全包装：
     // 1) 同源状态变更请求自动注入 CSRF Token 头（对应后端 _csrf_protect 校验）；
     // 2) 会话过期（401 / 被重定向到登录页）统一跳转登录，避免把登录页 HTML 注入页面。
@@ -17,15 +17,14 @@
         window.fetch = function (input, init) {
             init = init || {};
             var url = typeof input === 'string' ? input : (input && (input.url || input.href)) || '';
-            var sameOrigin = url.indexOf('http') !== 0 || url.indexOf(window.location.origin) === 0;
-            var method = (init.method || 'GET').toUpperCase();
+            var sameOrigin = false;
+            try { sameOrigin = new URL(url, window.location.href).origin === window.location.origin; }
+            catch (error) { /* Invalid URLs are left for fetch to reject. */ }
+            var method = (init.method || (input && input.method) || 'GET').toUpperCase();
             if (sameOrigin && csrf && ['POST', 'PUT', 'PATCH', 'DELETE'].indexOf(method) >= 0) {
-                init.headers = init.headers || {};
-                if (init.headers instanceof Headers) {
-                    if (!init.headers.has('X-CSRF-Token')) init.headers.set('X-CSRF-Token', csrf);
-                } else if (typeof init.headers === 'object') {
-                    if (!init.headers['X-CSRF-Token']) init.headers['X-CSRF-Token'] = csrf;
-                }
+                var headers = new Headers(init.headers || (input && input.headers));
+                if (!headers.has('X-CSRF-Token')) headers.set('X-CSRF-Token', csrf);
+                init.headers = headers;
             }
             return origFetch(input, init).then(function (resp) {
                 var target = resp.url || '';
@@ -40,155 +39,70 @@
     })();
     </script>
 
-    <!-- 全局基础样式 -->
-    <style>
-        body {
-            margin: 0;
-            display: flex;
-            height: 100vh;
-            font-family: Arial, sans-serif;
-        }
-        .sidebar {
-            width: 220px;
-            background: #1e272e;
-            color: white;
-            padding-top: 20px;
-            display: flex;
-            flex-direction: column;
-        }
-        .sidebar h2 {
-            text-align: center;
-            margin-bottom: 30px;
-        }
-        .menu {
-            flex: 1;
-        }
-        .menu a {
-            display: block;
-            padding: 12px 20px;
-            color: white;
-            text-decoration: none;
-        }
-        .menu a:hover {
-            background: #485460;
-        }
-        .user-bar {
-            border-top: 1px solid #485460;
-            padding: 12px 16px;
-            font-size: 13px;
-        }
-        .user-bar .user-name {
-            margin-bottom: 8px;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-        }
-        .user-bar .user-role {
-            color: #95a5a6;
-            font-size: 12px;
-            margin-bottom: 8px;
-        }
-        .user-bar a {
-            display: block;
-            color: #bdc3c7;
-            text-decoration: none;
-            padding: 4px 0;
-        }
-        .user-bar a:hover { color: white; }
-        .svc-status {
-            display: flex;
-            align-items: center;
-            gap: 7px;
-            font-size: 12px;
-            color: #bdc3c7;
-            padding: 7px 0;
-            margin-bottom: 4px;
-        }
-        .svc-status .dot {
-            width: 8px;
-            height: 8px;
-            border-radius: 50%;
-            background: #95a5a6;
-            flex-shrink: 0;
-        }
-        .svc-status.ok .dot { background: #2ecc71; }
-        .svc-status.err .dot { background: #e74c3c; }
-        .svc-status.ok .svc-text { color: #d5f5e3; }
-        .svc-status.err .svc-text { color: #fadbd8; }
-        .content {
-            flex: 1;
-            padding: 20px;
-            background: #f1f2f6;
-            overflow: auto;
-        }
-    </style>
-
-    <!-- ✅ 页面级 CSS（比如 strain_db.css） -->
     {% block extra_css %}{% endblock %}
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/base.css', v='20261112-workspace') }}">
 </head>
-<body>
-
-<div class="sidebar">
-    <h2>AI智能微生物管理系统</h2>
-    <div class="menu">
-        {% if current_user.is_authenticated and current_user.has_perm('ai_detection') %}
-        <a href="/ai_detection">🧫 菌种检测</a>
-        {% endif %}
-        {% if current_user.is_authenticated and current_user.has_perm('strain_db') %}
-        <a href="/strain_db">📚 菌种数据库</a>
-        {% endif %}
-        {% if current_user.is_authenticated and current_user.has_perm('analysis') %}
-        <a href="/analysis">📈 趋势分析</a>
-        {% endif %}
-        {% if current_user.is_authenticated and current_user.has_perm('strain_showcase') %}
-        <a href="/strain_showcase">🌱 菌种知识库</a>
-        {% endif %}
-    </div>
-    {% if current_user.is_authenticated %}
-    <div class="user-bar">
-        <div class="svc-status" id="svc-status" title="正在检测服务状态...">
-            <span class="dot"></span><span class="svc-text">检测服务状态...</span>
+<body class="app-body">
+{% from "_icons.html" import icon %}
+{% set module = request.blueprint or '' %}
+{% set module_titles = {'main': '首页', 'ai_detection': '菌种检测', 'strain_db': '菌种数据库', 'analysis': '趋势分析', 'strain_showcase': '菌种知识库', 'card_analysis': '耐药基因分析', 'admin_console': '管理控制台', 'admin_accounts': '账户管理'} %}
+<a class="skip-link" href="#main-content">跳至主要内容</a>
+<div class="app-shell">
+    <aside class="sidebar app-sidebar" id="app-navigation" aria-label="工作空间导航">
+        <div class="app-sidebar-heading">
+            <a class="app-brand" href="{{ url_for('main.index') }}" aria-label="HwishAI 工作空间首页">
+                <span class="app-brand-mark">{{ icon('microscope') }}</span>
+                <span><span class="app-brand-name">HwishAI</span><span class="app-brand-copy">微生物管理工作空间</span></span>
+            </a>
+            <button type="button" class="app-nav-close" data-nav-close aria-label="关闭导航">{{ icon('close') }}</button>
         </div>
-        <div class="user-name" title="{{ current_user.username }}">👤 {{ current_user.display_name or current_user.username }}</div>
-        <div class="user-role">{{ current_user.role_label }}</div>
-        {% if current_user.is_admin %}
-        <a href="/admin/">⚙️ 管理控制台</a>
+        <nav aria-label="主要功能">
+            <p class="app-nav-caption">WORKSPACE</p>
+            <div class="menu app-menu">
+                <a href="{{ url_for('main.index') }}" {% if module == 'main' %}aria-current="page"{% endif %}>{{ icon('home') }}<span>工作空间首页</span></a>
+                {% if current_user.is_authenticated and current_user.has_perm('ai_detection') %}
+                <a href="/ai_detection" {% if module == 'ai_detection' %}aria-current="page"{% endif %}>{{ icon('scan') }}<span>菌种检测</span></a>
+                {% endif %}
+                {% if current_user.is_authenticated and current_user.has_perm('strain_db') %}
+                <a href="/strain_db" {% if module == 'strain_db' %}aria-current="page"{% endif %}>{{ icon('database') }}<span>菌种数据库</span></a>
+                {% endif %}
+                {% if current_user.is_authenticated and current_user.has_perm('strain_showcase') %}
+                <a href="/strain_showcase" {% if module == 'strain_showcase' %}aria-current="page"{% endif %}>{{ icon('book') }}<span>菌种知识库</span></a>
+                {% endif %}
+                {% if current_user.is_authenticated and current_user.has_perm('analysis') %}
+                <a href="/analysis" {% if module == 'analysis' %}aria-current="page"{% endif %}>{{ icon('chart') }}<span>趋势分析</span></a>
+                {% endif %}
+                {% if config.APP_ROLE == 'vendor' and current_user.is_authenticated and current_user.has_perm('card_analysis') %}
+                <a href="{{ url_for('card_analysis.index') }}" {% if module == 'card_analysis' %}aria-current="page"{% endif %}>{{ icon('dna') }}<span>耐药基因分析</span></a>
+                {% endif %}
+            </div>
+        </nav>
+        {% if current_user.is_authenticated %}
+        <div class="user-bar app-user-bar">
+            <div class="svc-status" id="svc-status" role="status" aria-atomic="true" title="正在检查服务连接"><span class="dot"></span><span class="svc-text">正在检查服务连接</span></div>
+            <div class="app-account"><span class="app-avatar">{{ icon('user') }}</span><div class="app-account-copy"><div class="user-name" title="{{ current_user.username }}">{{ current_user.display_name or current_user.username }}</div><div class="user-role">{{ current_user.role_label }}</div></div></div>
+            <div class="app-user-links">
+                {% if current_user.is_admin %}<a href="/admin/" {% if module in ['admin_console', 'admin_accounts'] %}aria-current="page"{% endif %}>{{ icon('settings') }}<span>管理控制台</span></a>{% endif %}
+                <a href="{{ url_for('auth.change_password') }}">{{ icon('key') }}<span>修改密码</span></a>
+                <a href="{{ url_for('auth.logout') }}">{{ icon('logout') }}<span>退出登录</span></a>
+            </div>
+        </div>
         {% endif %}
-        <a href="{{ url_for('auth.change_password') }}">🔑 修改密码</a>
-        <a href="{{ url_for('auth.logout') }}">🚪 退出登录</a>
+    </aside>
+    <button type="button" class="app-nav-backdrop" data-nav-backdrop aria-label="关闭导航遮罩" tabindex="-1" hidden></button>
+    <div class="app-main">
+        <header class="app-topbar">
+            <div class="app-topbar-start"><button type="button" class="app-nav-toggle" data-nav-toggle aria-controls="app-navigation" aria-expanded="false" aria-label="打开导航">{{ icon('menu') }}</button><div class="app-breadcrumb"><span>工作空间</span><span class="app-breadcrumb-separator" aria-hidden="true">/</span><span>{{ module_titles.get(module, '工作空间') }}</span></div></div>
+            <div class="app-topbar-meta"><span class="app-topbar-wordmark">HwishAI LAB</span><span class="app-topbar-role">{{ current_user.role_label if current_user.is_authenticated else '工作空间' }}</span></div>
+        </header>
+        <div class="content app-content" id="main-content" tabindex="-1"><div class="app-page">{% block content %}{% endblock %}</div></div>
     </div>
-    {% endif %}
 </div>
-
-<div class="content">
-    {% block content %}{% endblock %}
-</div>
-
-<!-- ✅ 页面级 JS（比如 strain_db.js） -->
-{% block extra_js %}{% endblock %}
-
-{% if current_user.is_authenticated %}
-<script>
-(function () {
-    var el = document.getElementById('svc-status');
-    if (!el) return;
-    fetch('/healthz')
-        .then(function (r) { return r.json(); })
-        .then(function (data) {
-            var ok = data.status === 'ok';
-            el.className = 'svc-status ' + (ok ? 'ok' : 'err');
-            el.innerHTML = '<span class="dot"></span><span class="svc-text">' +
-                (ok ? '识别服务正常' : '识别服务不可用') + '</span>';
-            el.title = ok ? ('版本 ' + (data.version || '')) : ((data.upstream_message || '') + ' · 可稍后自动恢复');
-        })
-        .catch(function () {
-            el.className = 'svc-status err';
-            el.innerHTML = '<span class="dot"></span><span class="svc-text">本机服务异常</span>';
-            el.title = '页面健康检查失败';
-        });
-})();
-</script>
+{% if module in ['main', 'ai_detection'] %}
+<script src="{{ url_for('static', filename='vendor/motion/motion-14.12.0.js') }}" defer></script>
+<script src="{{ url_for('static', filename='js/ui_motion.js', v='20261112-motion') }}" defer></script>
 {% endif %}
-
+<script src="{{ url_for('static', filename='js/workspace.js', v='20261112-workspace') }}" defer></script>
+{% block extra_js %}{% endblock %}
 </body>
 </html>

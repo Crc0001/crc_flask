@@ -55,16 +55,32 @@ if (-not (Test-Path (Join-Path $nssmDir "nssm.exe"))) {
 # 3) Download offline wheels using the exact Python version the client will run
 if (-not (Test-Path (Join-Path $tempPy "python.exe"))) {
     Write-Host "Unpacking Python to vendor\py312 (to fetch matching wheels) ..."
-    Start-Process -FilePath $pyInstaller -ArgumentList "/quiet", "InstallAllUsers=0", "PrependPath=0", "Include_test=0", "Include_launcher=0", "TargetDir=$tempPy" -Wait
+    Start-Process -FilePath $pyInstaller -ArgumentList "/quiet", "InstallAllUsers=0", "PrependPath=0", "Include_test=0", "Include_launcher=0", "TargetDir=$tempPy" -WindowStyle Hidden -Wait
     if (-not (Test-Path (Join-Path $tempPy "python.exe"))) { throw "Python unpack failed" }
 }
 Write-Host "Downloading offline wheels (requirements-client.txt) ..."
 & (Join-Path $tempPy "python.exe") -m pip install --quiet --upgrade pip
 if ($LASTEXITCODE -ne 0) { throw "pip upgrade failed (exit $LASTEXITCODE)" }
-& (Join-Path $tempPy "python.exe") -m pip download `
-    -r (Join-Path (Split-Path -Parent $root) "requirements-client.txt") `
-    -d $wheelDir --only-binary=:all:
-if ($LASTEXITCODE -ne 0) { throw "pip download failed (exit $LASTEXITCODE)" }
+$wheelStage = Join-Path $vendor (".wheels-staging-" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $wheelStage | Out-Null
+try {
+    $requirements = Join-Path (Split-Path -Parent $root) "requirements-client.txt"
+    & (Join-Path $tempPy "python.exe") -m pip download `
+        -r $requirements -d $wheelStage --only-binary=:all:
+    if ($LASTEXITCODE -ne 0) { throw "pip download failed (exit $LASTEXITCODE)" }
+    & (Join-Path $tempPy "python.exe") (Join-Path $root "verify_offline_dependencies.py") `
+        --wheels $wheelStage --requirements $requirements
+    if ($LASTEXITCODE -ne 0) { throw "Downloaded wheels cannot satisfy the client requirements offline" }
+    # Publish only after the complete download passes; keep the existing payload
+    # intact if download or validation fails. Exact pins select the right versions.
+    Get-ChildItem -LiteralPath $wheelStage -Filter *.whl | Copy-Item -Destination $wheelDir -Force
+} finally {
+    $stagePath = (Resolve-Path -LiteralPath $wheelStage).Path
+    if ((Split-Path -Parent $stagePath) -ne (Resolve-Path -LiteralPath $vendor).Path) {
+        throw "Refusing to clean staging outside the vendor directory"
+    }
+    Remove-Item -LiteralPath $stagePath -Recurse -Force
+}
 
 $wheelCount = (Get-ChildItem $wheelDir -Filter *.whl -ErrorAction SilentlyContinue).Count
 if ($wheelCount -eq 0) { throw "No wheels downloaded - requirements-client.txt may be broken" }

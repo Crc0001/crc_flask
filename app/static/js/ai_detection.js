@@ -1,13 +1,97 @@
 let latestDetectionSummary = '';
 let latestSelectedStrainName = '';
 let latestOrbCandidates = [];
-let latestMaldiFile = null;
+let latestMaldiFile = null; // 与当前质谱匹配结果对应的原始文件
 let latestMaldiChartBase64 = '';
 let latestMaldiCandidates = [];
 let latestDetectionImageUrl = '';
 let latestSelectedStrainConfidence = null; // 当前所选候选菌种的相对匹配度(0~1)
 let latest16sMatchInfo = null; // 16S 匹配成功后的第一名候选，null=未匹配
+let latest16sCandidates = [];
 let latest16sQuerySequence = ''; // 与当前16S匹配结果对应的实际查询序列
+let imageEvidenceRevision = 0;
+let maldiEvidenceRevision = 0;
+let sequenceEvidenceRevision = 0;
+let imageRequestController = null;
+let maldiRequestController = null;
+let sequenceRequestController = null;
+let imageProgressTimers = [];
+let validatedImageFile = null;
+let previewImageURL = '';
+let reportImageURL = '';
+let latestReportSnapshot = null;
+let reportSavePending = false;
+let reportExportPending = false;
+
+function notifyDetectionState() {
+    document.dispatchEvent(new CustomEvent('detection:statechange'));
+}
+
+function closeDetectionReport() {
+    const modal = document.getElementById('report-modal');
+    if (modal) modal.style.display = 'none';
+    const content = document.getElementById('report-content');
+    if (content) content.innerHTML = '';
+    latestReportSnapshot = null;
+    if (reportImageURL) URL.revokeObjectURL(reportImageURL);
+    reportImageURL = '';
+}
+
+function currentReportMatches(snapshot) {
+    const imageInput = document.getElementById('image-input');
+    const maldiInput = document.getElementById('maldi-txt-input');
+    return Boolean(snapshot && snapshot === latestReportSnapshot
+        && snapshot.image === validatedImageFile
+        && imageInput && imageInput.files[0] === snapshot.image
+        && (!snapshot.maldiFile || (maldiInput && maldiInput.files[0] === snapshot.maldiFile))
+        && snapshot.imageRevision === imageEvidenceRevision
+        && snapshot.maldiRevision === maldiEvidenceRevision
+        && snapshot.sequenceRevision === sequenceEvidenceRevision);
+}
+
+function setReportFieldsBusy(busy) {
+    document.querySelectorAll('#report-content input, #report-content textarea').forEach(function(input) {
+        input.disabled = busy;
+    });
+    const closeButton = document.getElementById('close-report-btn');
+    if (closeButton) closeButton.disabled = busy;
+}
+
+function resetImageEvidence(message) {
+    imageEvidenceRevision += 1;
+    if (imageRequestController) imageRequestController.abort();
+    imageRequestController = null;
+    clearDetectProgress(imageProgressTimers);
+    imageProgressTimers = [];
+    validatedImageFile = null;
+    latestOrbCandidates = [];
+    latestDetectionSummary = '';
+    latestSelectedStrainName = '';
+    latestDetectionImageUrl = '';
+    latestSelectedStrainConfidence = null;
+    const savedEvidenceNote = document.getElementById('saved-evidence-note');
+    if (savedEvidenceNote) savedEvidenceNote.hidden = true;
+    closeDetectionReport();
+    if (previewImageURL) URL.revokeObjectURL(previewImageURL);
+    previewImageURL = '';
+    const result = document.getElementById('orb-result');
+    if (result) {
+        result.dataset.state = 'empty';
+        result.innerHTML = '<div class="candidate-empty"><span class="candidate-empty-mark">—</span>'
+            + '<h3>等待识别结果</h3><p>' + escapeHtml(message || '上传样本图片后，点击「检测」。') + '</p></div>';
+    }
+    const preview = document.querySelector('.image-preview-card .image-content');
+    if (preview) preview.innerHTML = '<div class="empty-state image-empty-state"><h3>等待样本图像</h3><p>请选择清晰、完整的培养皿或菌落图片</p></div>';
+    setButtonState(document.getElementById('orb-detect-btn'), false, '检测');
+}
+
+function setImageValidationState(state) {
+    const input = document.getElementById('image-input');
+    const button = document.getElementById('orb-detect-btn');
+    if (input) input.dataset.validation = state;
+    if (button) button.disabled = state !== 'ready' || button.dataset.loading === 'true';
+    notifyDetectionState();
+}
 
 document.addEventListener('DOMContentLoaded', function() {
     // 初始化三级下拉框
@@ -34,8 +118,6 @@ document.addEventListener('DOMContentLoaded', function() {
     // 显示欢迎消息
     showWelcomeMessage();
 
-    // 确保结果区域初始状态正确
-    resetResultArea();
 });
 
 // ===== 三级下拉框功能 =====
@@ -255,16 +337,63 @@ function initFormValidation() {
     // 文件选择反馈 + 即时图片预览
     const fileInput = document.getElementById('image-input');
     if (fileInput) {
+        setImageValidationState('empty');
         fileInput.addEventListener('change', function() {
-            if (this.files.length > 0) {
-                latestOrbCandidates = [];
-                latestDetectionSummary = '';
-                latestSelectedStrainName = '';
-                latestDetectionImageUrl = '';
-                latestSelectedStrainConfidence = null;
-                showFileInfo(this, '已选择: ');
-                previewSelectedImage(this.files[0]);
+            const replacingImage = Boolean(validatedImageFile || imageRequestController || this.dataset.validation === 'loading');
+            resetImageEvidence('样本图片已更新，请重新检测。');
+            if (replacingImage) {
+                maldiEvidenceRevision += 1;
+                sequenceEvidenceRevision += 1;
+                if (maldiRequestController) maldiRequestController.abort();
+                if (sequenceRequestController) sequenceRequestController.abort();
+                maldiRequestController = null;
+                sequenceRequestController = null;
+                resetMaldiResultArea();
+                reset16sResultArea();
+                setButtonState(document.getElementById('maldi-generate-btn'), false, '生成质谱图');
+                setButtonState(document.getElementById('rna-match-btn'), false, '匹配');
             }
+            const revision = imageEvidenceRevision;
+            const file = this.files && this.files[0];
+            const fileInfo = this.parentNode.querySelector('.file-info');
+            if (fileInfo) fileInfo.textContent = '';
+            if (!file) {
+                setImageValidationState('empty');
+                return;
+            }
+            const reject = function(message) {
+                if (revision !== imageEvidenceRevision) return;
+                if (previewImageURL) URL.revokeObjectURL(previewImageURL);
+                previewImageURL = '';
+                fileInput.value = '';
+                setImageValidationState('error');
+                showError(message);
+            };
+            if (!/\.(jpe?g|png|bmp|webp)$/i.test(file.name)) {
+                reject('请选择 JPG、PNG、BMP 或 WEBP 图片');
+                return;
+            }
+            if (!file.size || file.size >= 20 * 1024 * 1024) {
+                reject(file.size ? '图片过大，请选择小于 20 MB 的图片' : '图片内容为空，请重新选择');
+                return;
+            }
+            setImageValidationState('loading');
+            previewImageURL = URL.createObjectURL(file);
+            const imageURL = previewImageURL;
+            const probe = new Image();
+            probe.onload = function() {
+                if (revision !== imageEvidenceRevision || fileInput.files[0] !== file) return;
+                if (!probe.naturalWidth || !probe.naturalHeight || probe.naturalWidth * probe.naturalHeight > 64000000) {
+                    reject('图片尺寸无效或过大，请压缩图片后重试');
+                    return;
+                }
+                validatedImageFile = file;
+                showFileInfo(fileInput, '已选择: ');
+                previewSelectedImage(file, imageURL);
+                setImageValidationState('ready');
+            };
+            probe.onerror = function() { reject('图片无法读取，可能已损坏，请重新选择完整图片'); };
+            probe.src = imageURL;
         });
     }
 }
@@ -282,30 +411,37 @@ function initMaldiUpload() {
 
     // 监听文件选择变化
     maldiInput.addEventListener('change', function(e) {
+        maldiEvidenceRevision += 1;
+        if (maldiRequestController) maldiRequestController.abort();
+        maldiRequestController = null;
+        resetMaldiResultArea();
+        closeDetectionReport();
+        setButtonState(maldiBtn, false, '生成质谱图');
         const file = e.target.files[0];
         if (!file) return;
 
-        // 检查文件类型
-        const fileName = file.name.toLowerCase();
-        const isTxt = fileName.endsWith('.txt');
-
-        if (!isTxt) {
-            showError('请上传 TXT 格式文件');
+        const error = maldiUploadError(file, maldiInput);
+        if (error) {
+            showError(error);
             maldiInput.value = '';
-            return;
         }
 
-        latestMaldiFile = file;
-
-        // 重置结果区域
-        resetMaldiResultArea();
-
-        // 重置按钮文字
-        maldiBtn.textContent = '生成质谱图';
+        notifyDetectionState();
     });
 }
 
+function maldiUploadError(file, input) {
+    if (!file || !/\.txt$/i.test(file.name)) return '请上传 TXT 格式的质谱文件';
+    const maxBytes = Number(input.dataset.maxBytes);
+    if (!Number.isInteger(maxBytes) || maxBytes <= 0) return '未加载质谱文件大小限制，请刷新页面后重试';
+    if (!file.size || file.size > maxBytes) {
+        return '请选择非空且不超过 ' + (maxBytes / (1024 * 1024)) + ' MB 的质谱文件';
+    }
+    return '';
+}
+
 function resetMaldiResultArea() {
+    latestMaldiFile = null;
     latestMaldiChartBase64 = '';
     latestMaldiCandidates = [];
     const resultPlaceholder = document.getElementById('maldi-result-placeholder');
@@ -314,6 +450,7 @@ function resetMaldiResultArea() {
 
     if (resultPlaceholder && matchResults) {
         resultPlaceholder.style.display = 'flex';
+        resultPlaceholder.innerHTML = '<div class="result-info-text"><h3>等待匹配结果</h3><p>生成质谱图后，系统将自动匹配参考谱库。</p></div>';
         matchResults.style.display = 'none';
         matchResults.innerHTML = '';
     }
@@ -328,6 +465,7 @@ function resetMaldiResultArea() {
             </div>
         `;
     }
+    notifyDetectionState();
 }
 
 // 处理MALDI质谱图生成和匹配
@@ -336,43 +474,36 @@ function handleMaldiGenerate() {
     const maldiBtn = document.getElementById('maldi-generate-btn');
     const chartPlaceholder = document.getElementById('maldi-chart-placeholder');
     const resultPlaceholder = document.getElementById('maldi-result-placeholder');
-    const matchResults = document.getElementById('maldi-match-results');
-
-    const file = (maldiInput && maldiInput.files && maldiInput.files[0]) || latestMaldiFile;
-
-    if (!file) {
-        showError('请先上传 TXT 文件');
+    const file = maldiInput && maldiInput.files && maldiInput.files[0];
+    if (reportSavePending || reportExportPending || !maldiBtn || maldiBtn.dataset.loading === 'true') return;
+    const error = maldiUploadError(file, maldiInput);
+    if (error) {
+        showError(error);
         return;
     }
 
-    const isTxt = file.name.toLowerCase().endsWith('.txt');
-
-    if (!isTxt) {
-        showError('请上传 TXT 格式文件');
-        return;
-    }
-
-    // 显示加载状态
+    const revision = ++maldiEvidenceRevision;
+    const controller = new AbortController();
+    if (maldiRequestController) maldiRequestController.abort();
+    maldiRequestController = controller;
+    const isCurrent = function() {
+        return revision === maldiEvidenceRevision && maldiInput.files[0] === file;
+    };
+    resetMaldiResultArea();
+    closeDetectionReport();
     setButtonState(maldiBtn, true, '生成中...');
     chartPlaceholder.innerHTML = '<div class="loading-spinner"></div><p>正在生成质谱图...</p>';
     resultPlaceholder.innerHTML = '<div class="loading-spinner"></div><p>正在匹配菌种...</p>';
-
-    // 创建FormData
     const formData = new FormData();
     formData.append('file', file);
-
-    // 调用匹配API
-    fetch('/api/maldi/match', {
-        method: 'POST',
-        body: formData
-    })
-    .then(response => response.json())
-    .then(data => {
-        console.log('MALDI匹配响应:', data);
-        if (data.success) {
+    fetch('/api/maldi/match', { method: 'POST', body: formData, signal: controller.signal })
+        .then(response => response.json())
+        .then(data => {
+            if (!isCurrent()) return;
+            if (!data.success) throw new Error(data.message || '匹配失败');
+            latestMaldiFile = file;
             latestMaldiChartBase64 = data.comparison_plot || '';
             latestMaldiCandidates = Array.isArray(data.candidates) ? data.candidates : [];
-            // 显示质谱图
             if (data.comparison_plot) {
                 const img = document.createElement('img');
                 img.src = 'data:image/png;base64,' + data.comparison_plot;
@@ -384,25 +515,20 @@ function handleMaldiGenerate() {
                 chartPlaceholder.innerHTML = '';
                 chartPlaceholder.appendChild(img);
             } else {
-                console.warn('没有返回质谱图');
+                chartPlaceholder.innerHTML = '<p>本次匹配未返回质谱图</p>';
             }
-
-            // 显示匹配结果
-            displayMaldiMatchResults(data.candidates);
-
-            setButtonState(maldiBtn, false, '重新生成');
-        } else {
-            showError(data.message || '匹配失败');
+            displayMaldiMatchResults(latestMaldiCandidates);
+        })
+        .catch(error => {
+            if (!isCurrent() || error.name === 'AbortError') return;
+            showError(error.message || '质谱匹配失败，请重试');
             resetMaldiResultArea();
-            setButtonState(maldiBtn, false, '生成质谱图');
-        }
-    })
-    .catch(error => {
-        console.error('MALDI匹配错误:', error);
-        showError('匹配失败: ' + error.message);
-        resetMaldiResultArea();
-        setButtonState(maldiBtn, false, '生成质谱图');
-    });
+        })
+        .finally(() => {
+            if (maldiRequestController !== controller) return;
+            maldiRequestController = null;
+            setButtonState(maldiBtn, false, latestMaldiCandidates.length ? '重新生成' : '生成质谱图');
+        });
 }
 
 function displayMaldiMatchResults(candidates) {
@@ -487,77 +613,83 @@ function init16sMatching() {
     // 清空按钮
     clearBtn.addEventListener('click', function() {
         rnaInput.value = '';
-        reset16sResultArea();
+        rnaInput.dispatchEvent(new Event('input', { bubbles: true }));
     });
 
     // 输入变化时重置结果
     rnaInput.addEventListener('input', function() {
-        if (!this.value.trim()) {
-            reset16sResultArea();
-        }
+        sequenceEvidenceRevision += 1;
+        if (sequenceRequestController) sequenceRequestController.abort();
+        sequenceRequestController = null;
+        reset16sResultArea();
+        closeDetectionReport();
+        setButtonState(matchBtn, false, '匹配');
     });
 }
 
 function reset16sResultArea() {
     latest16sMatchInfo = null;
+    latest16sCandidates = [];
     latest16sQuerySequence = '';
     const resultPlaceholder = document.getElementById('rna-result-placeholder');
     const matchResults = document.getElementById('rna-match-results');
 
     if (resultPlaceholder && matchResults) {
         resultPlaceholder.style.display = 'flex';
+        resultPlaceholder.innerHTML = '<div class="result-info-text"><h3>等待序列匹配</h3><p>输入序列并点击「匹配」，查看比对结果。</p></div>';
         matchResults.style.display = 'none';
         matchResults.innerHTML = '';
     }
+    notifyDetectionState();
 }
 
 function handle16sMatch() {
     const rnaInput = document.getElementById('rna-sequence-input');
     const matchBtn = document.getElementById('rna-match-btn');
     const resultPlaceholder = document.getElementById('rna-result-placeholder');
-
+    if (reportSavePending || reportExportPending || !matchBtn || matchBtn.dataset.loading === 'true') return;
     const sequence = rnaInput.value.trim();
-
     if (!sequence) {
         showError('请输入 16S RNA 序列');
         return;
     }
-
-    // 显示加载状态
+    const revision = ++sequenceEvidenceRevision;
+    const controller = new AbortController();
+    if (sequenceRequestController) sequenceRequestController.abort();
+    sequenceRequestController = controller;
+    const isCurrent = function() {
+        return revision === sequenceEvidenceRevision && rnaInput.value.trim() === sequence;
+    };
+    reset16sResultArea();
+    closeDetectionReport();
     setButtonState(matchBtn, true, '匹配中...');
     resultPlaceholder.innerHTML = '<div class="loading-spinner"></div><p>正在匹配菌种...</p>';
-
-    // 创建FormData
     const formData = new FormData();
     formData.append('sequence', sequence);
     formData.append('top_k', '5');
-
-    // 调用匹配API
-    fetch('/api/16s/match', {
-        method: 'POST',
-        body: formData
-    })
-    .then(response => response.json())
-    .then(data => {
-        console.log('16S匹配响应:', data);
-        if (data.success) {
-            latest16sMatchInfo = (data.candidates && data.candidates[0]) || null;
-            latest16sQuerySequence = sequence;
-            // 显示匹配结果
-            display16sMatchResults(data.candidates, data.query_info);
-            setButtonState(matchBtn, false, '匹配');
-        } else {
-            showError(data.message || '匹配失败');
+    fetch('/api/16s/match', { method: 'POST', body: formData, signal: controller.signal })
+        .then(response => response.json())
+        .then(data => {
+            if (!isCurrent()) return;
+            if (!data.success) throw new Error(data.message || '匹配失败');
+            if (!data.query_info || typeof data.query_info.sequence !== 'string' || !data.query_info.sequence) {
+                throw new Error('未收到实际查询序列，请重试');
+            }
+            latest16sCandidates = Array.isArray(data.candidates) ? data.candidates : [];
+            latest16sMatchInfo = latest16sCandidates[0] || null;
+            latest16sQuerySequence = data.query_info.sequence;
+            display16sMatchResults(latest16sCandidates, data.query_info);
+        })
+        .catch(error => {
+            if (!isCurrent() || error.name === 'AbortError') return;
+            showError(error.message || '序列匹配失败，请重试');
             reset16sResultArea();
+        })
+        .finally(() => {
+            if (sequenceRequestController !== controller) return;
+            sequenceRequestController = null;
             setButtonState(matchBtn, false, '匹配');
-        }
-    })
-    .catch(error => {
-        console.error('16S匹配错误:', error);
-        showError('匹配失败: ' + error.message);
-        reset16sResultArea();
-        setButtonState(matchBtn, false, '匹配');
-    });
+        });
 }
 
 function display16sMatchResults(candidates, queryInfo) {
@@ -584,7 +716,7 @@ function display16sMatchResults(candidates, queryInfo) {
     // 构建Excel表格HTML
     let html = `
         <div class="rna-query-info">
-            <strong>查询序列：</strong>${queryInfo.preview} (长度: ${queryInfo.length} bp)
+            <strong>查询序列：</strong>${escapeHtml(queryInfo.preview || '')} (长度: ${Number(queryInfo.length) || 0} bp)
         </div>
         <table class="rna-results-table">
             <thead>
@@ -665,6 +797,7 @@ function initDetectionButtons() {
     if (!detectBtn || !resultBox) return;
 
     detectBtn.addEventListener('click', function() {
+        if (reportSavePending || reportExportPending || detectBtn.dataset.loading === 'true') return;
         const imageInput = document.getElementById('image-input');
         const imageFile = imageInput && imageInput.files ? imageInput.files[0] : null;
 
@@ -672,8 +805,28 @@ function initDetectionButtons() {
             showError('请先在“选择文件”中上传图片');
             return;
         }
+        if (validatedImageFile !== imageFile || imageInput.dataset.validation !== 'ready') {
+            showError('请等待图片校验完成，或重新选择完整图片');
+            return;
+        }
 
+        const revision = imageEvidenceRevision;
+        const controller = new AbortController();
+        if (imageRequestController) imageRequestController.abort();
+        imageRequestController = controller;
+        const isCurrent = function() {
+            return revision === imageEvidenceRevision && imageInput.files[0] === imageFile;
+        };
+        closeDetectionReport();
+        latestOrbCandidates = [];
+        latestDetectionSummary = '';
+        latestSelectedStrainName = '';
+        latestDetectionImageUrl = '';
+        latestSelectedStrainConfidence = null;
+        updateDetectedPreview('');
         const progressTimers = showDetectProgress(resultBox);
+        imageProgressTimers = progressTimers;
+        resultBox.dataset.state = 'busy';
         setButtonState(detectBtn, true, '检测中...');
 
         const formData = new FormData();
@@ -681,9 +834,11 @@ function initDetectionButtons() {
 
         fetch('/api/orb_detect', {
             method: 'POST',
-            body: formData
+            body: formData,
+            signal: controller.signal
         })
             .then(response => {
+                if (!isCurrent()) return null;
                 if (response.status === 401) {
                     clearDetectProgress(progressTimers);
                     window.location.href = '/login';
@@ -692,6 +847,7 @@ function initDetectionButtons() {
                 return response.json();
             })
             .then(data => {
+                if (!isCurrent()) return;
                 clearDetectProgress(progressTimers);
                 if (!data.success) {
                     throw new Error(data.message || '智能检测失败');
@@ -712,6 +868,7 @@ function initDetectionButtons() {
                     : (candidates[0].classifier_confidence || candidates[0].match_score || 0));
                 latestSelectedStrainConfidence = Number.isFinite(topConfidence) ? topConfidence : null;
 
+                resultBox.dataset.state = 'ready';
                 resultBox.innerHTML = renderOrbCandidates(candidates, latestSelectedStrainName, data.input_risk, data.plate_crop, data.image_selection);
                 updateDetectedPreview(latestDetectionImageUrl, data.image_selection);
                 bindCandidateSelection();
@@ -720,8 +877,10 @@ function initDetectionButtons() {
             })
             .catch(error => {
                 clearDetectProgress(progressTimers);
+                if (!isCurrent() || error.name === 'AbortError') return;
                 const msg = friendlyErrorMessage(error.message || '智能检测失败');
                 showError(msg);
+                resultBox.dataset.state = 'error';
                 resultBox.innerHTML = `<div style="text-align:center; padding:24px; color:#6b7280;">${escapeHtml(msg)}</div>`;
                 latestOrbCandidates = [];
                 latestDetectionSummary = '';
@@ -731,7 +890,12 @@ function initDetectionButtons() {
                 updateDetectedPreview('');
             })
             .finally(() => {
+                clearDetectProgress(progressTimers);
+                if (imageRequestController !== controller) return;
+                imageRequestController = null;
+                imageProgressTimers = [];
                 setButtonState(detectBtn, false, '检测');
+                setImageValidationState(validatedImageFile === imageInput.files[0] ? 'ready' : 'empty');
             });
     });
 }
@@ -853,7 +1017,7 @@ function getReportReminderState() {
     // 输入有效性软风险已随门禁下线（演示模式）
     const inputRisk = false;
     const changed = !!editedName && !!latestSelectedStrainName && editedName !== latestSelectedStrainName.trim();
-    const tofDone = !!latestMaldiChartBase64;
+    const tofDone = !!latestMaldiFile;
     const seqDone = !!latest16sMatchInfo;
     return { lowConf, inputRisk, changed, editedName, tofDone, seqDone };
 }
@@ -897,6 +1061,11 @@ function initReportActions() {
     if (!viewBtn || !modal || !reportContent) return;
 
     viewBtn.addEventListener('click', function() {
+        if (reportSavePending || reportExportPending) return;
+        if (imageRequestController || maldiRequestController || sequenceRequestController) {
+            showError('请等待当前检测或匹配完成后再查看报告');
+            return;
+        }
         const imageInput = document.getElementById('image-input');
         const sampleCode = document.getElementById('sample-code');
         const collectDate = document.getElementById('collect-date');
@@ -908,16 +1077,31 @@ function initReportActions() {
             showError('请先上传样本图片');
             return;
         }
+        if (imageFile !== validatedImageFile || imageInput.dataset.validation !== 'ready') {
+            showError('请先选择并校验有效样本图片');
+            return;
+        }
 
         if (!latestSelectedStrainName) {
             showError('请先完成智能检测，并选择可信菌种');
             return;
         }
 
-        const imageUrl = URL.createObjectURL(imageFile);
-        const maldiUrl = latestMaldiChartBase64 ? ('data:image/png;base64,' + latestMaldiChartBase64) : '';
-        const rnaSequence = latest16sQuerySequence;
-        const rnaMatch = latest16sMatchInfo;
+        if (reportImageURL) URL.revokeObjectURL(reportImageURL);
+        const imageUrl = reportImageURL = URL.createObjectURL(imageFile);
+        const snapshot = latestReportSnapshot = {
+            image: imageFile, imageRevision: imageEvidenceRevision,
+            maldiRevision: maldiEvidenceRevision, sequenceRevision: sequenceEvidenceRevision,
+            maldiFile: latestMaldiFile, maldiChart: latestMaldiChartBase64,
+            maldiCandidates: latestMaldiCandidates,
+            sequence: latest16sQuerySequence, sequenceCandidates: latest16sCandidates
+        };
+        const maldiUrl = snapshot.maldiChart ? ('data:image/png;base64,' + snapshot.maldiChart) : '';
+        const rnaSequence = snapshot.sequence;
+        const rnaMatch = snapshot.sequenceCandidates[0];
+        const archivedEvidence = ['样本原图'];
+        if (snapshot.maldiFile) archivedEvidence.push('MALDI-TOF 原始 TXT 和匹配结果');
+        if (snapshot.sequence) archivedEvidence.push('16S 实际查询序列和比对结果');
         const rnaSimilarity = rnaMatch ? Number(rnaMatch.similarity || 0) * 100 : 0;
         const rnaReportHtml = rnaMatch
             ? `
@@ -983,6 +1167,10 @@ function initReportActions() {
                 ${maldiUrl ? `<img class="report-thumb" src="${escapeHtml(maldiUrl)}" alt="MALDI图谱">` : '<div class="report-item-value">未生成质谱图</div>'}
             </div>
             ${rnaReportHtml}
+            <div class="report-item report-item-full">
+                <div class="report-item-label">本次随报告归档的检测资料</div>
+                <div class="report-item-value">${archivedEvidence.join('、')}</div>
+            </div>
         `;
 
         modal.style.display = 'flex';
@@ -997,120 +1185,113 @@ function initReportActions() {
 
     if (closeBtn) {
         closeBtn.addEventListener('click', function() {
-            modal.style.display = 'none';
+            if (!reportSavePending && !reportExportPending) closeDetectionReport();
         });
     }
 
     modal.addEventListener('click', function(e) {
-        if (e.target === modal) {
-            modal.style.display = 'none';
+        if (e.target === modal && !reportSavePending && !reportExportPending) {
+            closeDetectionReport();
         }
     });
 
     if (saveBtn) {
-        saveBtn.addEventListener('click', function() {
-            const imageInput = document.getElementById('image-input');
-
-            const imageFile = imageInput && imageInput.files ? imageInput.files[0] : null;
-            if (!imageFile) {
-                showError('请先上传样本图片');
+        saveBtn.addEventListener('click', async function() {
+            if (reportSavePending || reportExportPending) return;
+            const snapshot = latestReportSnapshot;
+            if (!currentReportMatches(snapshot)) {
+                showError('样本证据已变更，请重新检测并打开报告');
                 return;
             }
-
-            const sampleCodeInput = document.getElementById('report-field-sample-code');
-            const collectDateInput = document.getElementById('report-field-collect-date');
-            const sourceLocationInput = document.getElementById('report-field-source-location');
-            const strainNameInput = document.getElementById('report-field-strain-name');
-            const detectionResultInput = document.getElementById('report-field-detection-result');
-
-            const editedSampleCode = (sampleCodeInput && sampleCodeInput.value.trim()) || '';
-            const editedCollectDate = (collectDateInput && collectDateInput.value) || '';
-            const editedSourceLocation = (sourceLocationInput && sourceLocationInput.value.trim()) || '';
-            const editedStrainName = (strainNameInput && strainNameInput.value.trim()) || '';
-            const editedDetectionResult = (detectionResultInput && detectionResultInput.value.trim()) || '';
-
-            if (!editedSampleCode) {
-                showError('请填写样品编号');
+            const read = function(id) {
+                const input = document.getElementById(id);
+                return input ? input.value.trim() : '';
+            };
+            const editedSampleCode = read('report-field-sample-code');
+            const editedStrainName = read('report-field-strain-name');
+            const editedDetectionResult = read('report-field-detection-result');
+            if (!editedSampleCode || !editedStrainName) {
+                showError(!editedSampleCode ? '请填写样品编号' : '请填写菌种名称');
                 return;
             }
-
-            if (!editedStrainName) {
-                showError('请填写菌种名称');
-                return;
-            }
-
             const formData = new FormData();
             formData.append('sample_code', editedSampleCode);
-            formData.append('collect_date', editedCollectDate);
-            formData.append('source_location', editedSourceLocation);
+            formData.append('collect_date', read('report-field-collect-date'));
+            formData.append('source_location', read('report-field-source-location'));
             formData.append('strain_name', editedStrainName);
             formData.append('detection_result', editedDetectionResult);
-            formData.append('image', imageFile);
-
-            if (latestMaldiChartBase64) {
-                formData.append('maldi_image', base64ToFile(latestMaldiChartBase64, 'maldi_chart.png'));
+            formData.append('image', snapshot.image);
+            if (snapshot.maldiChart) {
+                formData.append('maldi_image', base64ToFile(snapshot.maldiChart, 'maldi_chart.png'));
             }
-
-            const doSave = function() {
+            if (snapshot.maldiFile) {
+                formData.append('maldi_txt', snapshot.maldiFile);
+                formData.append('maldi_candidates', JSON.stringify(snapshot.maldiCandidates));
+            }
+            if (snapshot.sequence) {
+                formData.append('sequence_16s', snapshot.sequence);
+                formData.append('result_16s', JSON.stringify(snapshot.sequenceCandidates));
+            }
+            reportSavePending = true;
+            setReportFieldsBusy(true);
+            if (exportPdfBtn) exportPdfBtn.disabled = true;
+            setButtonState(saveBtn, true, '检查编号...');
+            try {
+                const checkResponse = await fetch('/api/check_sample_code?sample_code=' + encodeURIComponent(editedSampleCode));
+                if (!checkResponse.ok) throw new Error('无法检查样品编号，请稍后重试，尚未保存');
+                const check = await checkResponse.json();
+                if (!check || !check.success) throw new Error('无法检查样品编号，请稍后重试，尚未保存');
+                if (!currentReportMatches(snapshot)) throw new Error('样本证据已变更，请重新打开报告');
+                if (check.exists) {
+                    const existing = check.existing || {};
+                    const confirmed = window.confirm(
+                        '样品编号 ' + editedSampleCode + ' 已存在以下记录：\n\n' +
+                        '菌种名称：' + (existing.strain_name || '-') + '\n' +
+                        '采集日期：' + (existing.collect_date || '-') + '\n' +
+                        '来源位置：' + (existing.location || '-') + '\n' +
+                        '上次检测：' + (existing.last_detect_time || '-') + '\n\n' +
+                        '覆盖后，鉴定结论和归档资料将替换为本次报告中的内容。是否继续覆盖？'
+                    );
+                    if (!confirmed) return;
+                }
                 setButtonState(saveBtn, true, '录入中...');
-                fetch('/api/save_detection_report', {
-                    method: 'POST',
-                    body: formData
-                })
-                    .then(response => response.json())
-                    .then(data => {
-                        if (!data.success) {
-                            throw new Error(data.message || '录入失败');
-                        }
-                        const remindState = getReportReminderState();
-                        const remindText = ((remindState.lowConf || remindState.inputRisk || remindState.changed) && (!remindState.tofDone || !remindState.seqDone))
-                            ? '，建议补充 TOF 与 16S 序列数据'
-                            : '';
-                        if (data.action === 'updated') {
-                            showSuccess('已覆盖原记录并保存最新结果（编号：' + (editedSampleCode || '未填写') + '）' + remindText);
-                        } else {
-                            showSuccess('新记录已录入菌种数据库' + remindText);
-                        }
-                        latestSelectedStrainName = editedStrainName;
-                        latestDetectionSummary = editedDetectionResult;
-                        modal.style.display = 'none';
-                    })
-                    .catch(error => {
-                        showError(error.message || '录入失败');
-                    })
-                    .finally(() => {
-                        setButtonState(saveBtn, false, '录入菌种数据库');
-                    });
-            };
-
-            // 录入前检查编号是否已存在，存在则请用户确认后再覆盖
-            fetch('/api/check_sample_code?sample_code=' + encodeURIComponent(editedSampleCode))
-                .then(response => response.json())
-                .then(check => {
-                    if (check && check.success && check.exists) {
-                        const e = check.existing || {};
-                        const ok = window.confirm(
-                            '样品编号 ' + editedSampleCode + ' 已存在以下记录：\n\n' +
-                            '菌种名称：' + (e.strain_name || '-') + '\n' +
-                            '采集日期：' + (e.collect_date || '-') + '\n' +
-                            '来源位置：' + (e.location || '-') + '\n' +
-                            '上次检测：' + (e.last_detect_time || '-') + '\n\n' +
-                            '覆盖后，原记录的菌种名称/采集日期/来源将被本次结果取代，且无法恢复。是否继续覆盖？'
-                        );
-                        if (!ok) {
-                            return;
-                        }
-                    }
-                    doSave();
-                })
-                .catch(() => {
-                    doSave();
-                });
+                const response = await fetch('/api/save_detection_report', { method: 'POST', body: formData });
+                const data = await response.json();
+                if (!response.ok || !data.success) throw new Error(data.message || '录入失败');
+                if (!currentReportMatches(snapshot)) return;
+                const remindState = getReportReminderState();
+                const remindText = ((remindState.lowConf || remindState.inputRisk || remindState.changed) && (!remindState.tofDone || !remindState.seqDone))
+                    ? '，建议补充 TOF 与 16S 序列数据' : '';
+                showSuccess(data.action === 'updated'
+                    ? '已覆盖原记录并保存最新结果（编号：' + editedSampleCode + '）' + remindText
+                    : '新记录已录入菌种数据库' + remindText);
+                const savedEvidenceNote = document.getElementById('saved-evidence-note');
+                const savedEvidenceLink = document.getElementById('saved-evidence-link');
+                if (savedEvidenceNote && savedEvidenceLink) {
+                    savedEvidenceNote.hidden = !data.evidence_url;
+                    if (data.evidence_url) savedEvidenceLink.href = data.evidence_url;
+                }
+                // Keep the model candidate separate from the user-edited report conclusion.
+                closeDetectionReport();
+            } catch (error) {
+                showError(error.message || '录入失败，请重试');
+            } finally {
+                reportSavePending = false;
+                setReportFieldsBusy(false);
+                if (exportPdfBtn) exportPdfBtn.disabled = false;
+                setButtonState(saveBtn, false, '录入菌种数据库');
+            }
         });
     }
 
     if (exportPdfBtn) {
         exportPdfBtn.addEventListener('click', function() {
+            if (reportSavePending || reportExportPending) return;
+            const snapshot = latestReportSnapshot;
+            if (!currentReportMatches(snapshot)) {
+                showError('样本证据已变更，请重新检测并打开报告');
+                return;
+            }
             const imageInput = document.getElementById('image-input');
 
             const imageFile = imageInput && imageInput.files ? imageInput.files[0] : null;
@@ -1138,13 +1319,16 @@ function initReportActions() {
             formData.append('detection_result', (detectionResultInput && detectionResultInput.value.trim()) || '');
             formData.append('image', imageFile);
 
-            if (latestMaldiChartBase64) {
-                formData.append('maldi_image', base64ToFile(latestMaldiChartBase64, 'maldi_chart.png'));
+            if (snapshot.maldiChart) {
+                formData.append('maldi_image', base64ToFile(snapshot.maldiChart, 'maldi_chart.png'));
             }
-            formData.append('maldi_candidates', JSON.stringify(latestMaldiCandidates));
-            formData.append('sequence_16s', latest16sQuerySequence || '');
-            formData.append('result_16s', JSON.stringify(latest16sMatchInfo || null));
+            formData.append('maldi_candidates', JSON.stringify(snapshot.maldiCandidates));
+            formData.append('sequence_16s', snapshot.sequence);
+            formData.append('result_16s', JSON.stringify(snapshot.sequenceCandidates[0] || null));
 
+            reportExportPending = true;
+            setReportFieldsBusy(true);
+            if (saveBtn) saveBtn.disabled = true;
             setButtonState(exportPdfBtn, true, '导出中...');
             fetch('/api/export_detection_report_pdf', {
                 method: 'POST',
@@ -1159,6 +1343,7 @@ function initReportActions() {
                     return response.blob();
                 })
                 .then(async blob => {
+                    if (!currentReportMatches(snapshot)) return;
                     const downloadName = editedSampleCode
                         ? `菌种检测报告_${editedSampleCode}.pdf`
                         : '菌种检测报告.pdf';
@@ -1199,6 +1384,9 @@ function initReportActions() {
                     showError(error.message || '导出PDF失败');
                 })
                 .finally(() => {
+                    reportExportPending = false;
+                    setReportFieldsBusy(false);
+                    if (saveBtn) saveBtn.disabled = false;
                     setButtonState(exportPdfBtn, false, '导出PDF');
                 });
         });
@@ -1332,10 +1520,12 @@ function showSuccess(message) {
 
 function setButtonState(button, isLoading, text) {
     if (!button) return;
+    button.dataset.loading = String(isLoading);
     button.disabled = isLoading;
     button.innerHTML = text || button.innerHTML;
     button.style.opacity = isLoading ? '0.7' : '1';
     button.style.cursor = isLoading ? 'not-allowed' : 'pointer';
+    notifyDetectionState();
 }
 
 function showFileInfo(input, prefix) {
@@ -1355,11 +1545,10 @@ function showFileInfo(input, prefix) {
     infoDiv.textContent = `${prefix}${fileName}`;
 }
 
-function previewSelectedImage(file) {
+function previewSelectedImage(file, imageUrl) {
     const imageContent = document.querySelector('.image-preview-card .image-content');
     if (!imageContent || !file) return;
 
-    const imageUrl = URL.createObjectURL(file);
     imageContent.innerHTML = `
         <div class="preview-grid" id="preview-grid">
             <div class="preview-panel">
@@ -1394,7 +1583,8 @@ function updateDetectedPreview(imageUrl, imageSelection) {
         detectedImage.style.display = 'block';
         placeholder.style.display = 'none';
         if (confidence) {
-            const score = Number(imageSelection && imageSelection.confidence);
+            const rawScore = imageSelection && imageSelection.confidence;
+            const score = rawScore === null || rawScore === undefined ? NaN : Number(rawScore);
             confidence.textContent = Number.isFinite(score)
                 ? `模型相对匹配度 ${(score * 100).toFixed(2)}%`
                 : '';

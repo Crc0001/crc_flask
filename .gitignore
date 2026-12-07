@@ -46,6 +46,9 @@ data/bacdive_full/
 data/silva/
 data/bacdive_chinese_translation.jsonl
 
+# Local HwishAI02 training data and models (keep on this machine only)
+/HwishAI02/
+
 # HwishAI reproducible training intermediates
 HwishAI/**/embeddings/
 HwishAI/**/results/probabilities_*.npz

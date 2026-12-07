@@ -5,6 +5,7 @@ import os
 import pytest
 
 from conftest import VENDOR_TOKEN, multipart_image
+from test_knowledge import search_records  # shared isolated BacDive rows
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("HWISHAI_APP_ROLE") == "client",
@@ -102,3 +103,28 @@ class TestKnowledgeApi:
     def test_detail_missing_404(self, client):
         resp = client.get("/api/v1/knowledge/999999999", headers=AUTH)
         assert resp.status_code == 404
+
+    @pytest.mark.parametrize("path", ("/api/v1/knowledge/search", "/api/v1/knowledge/private/search"))
+    @pytest.mark.parametrize("field", ("q", "genus"))
+    def test_search_rejects_long_input(self, client, path, field):
+        response = client.get(path, query_string={field: "x" * 101}, headers=AUTH)
+        assert response.status_code == 400
+        payload = response.get_json()
+        assert payload["success"] is False
+        assert "最多支持 100 个字符" in payload["message"]
+
+    def test_search_maximum_length_is_accepted_without_truncation(self, client):
+        response = client.get("/api/v1/knowledge/search", query_string={"q": "x" * 100}, headers=AUTH)
+        assert response.status_code == 200
+        assert response.get_json()["total"] == 0
+
+    @pytest.mark.parametrize("query", ("9" * 100, "²", "١٢٣", "１２３", "0" * 100))
+    def test_search_numeric_text_never_overflows_identifier_path(self, client, query):
+        response = client.get("/api/v1/knowledge/search", query_string={"q": query}, headers=AUTH)
+        assert response.status_code == 200
+        assert response.get_json()["success"] is True
+
+    def test_search_uses_literal_fallback_on_sqlite(self, client, search_records):
+        response = client.get("/api/v1/knowledge/search", query_string={"q": "species_1234"}, headers=AUTH)
+        assert response.status_code == 200
+        assert [row["bacdive_id"] for row in response.get_json()["records"]] == [90001]

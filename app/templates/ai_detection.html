@@ -1,247 +1,162 @@
 {% extends "layout.html" %}
-{% block title %}菌种鉴定{% endblock %}
+{% from '_icons.html' import icon %}
+{% block title %}菌种检测{% endblock %}
 
 {% block extra_css %}
-<link rel="stylesheet" href="{{ url_for('static', filename='css/ai_detection.css', v='20260817-input-gate') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/ai_detection.css', v='20261112-workbench') }}">
 {% endblock %}
 
 {% block content %}
-    <!-- 消息提示 -->
-    {% if message %}
-    <div class="message-box message-info">{{ message }}</div>
-    {% endif %}
+<div class="detection-workbench" id="detection-workbench">
+    <header class="workbench-heading">
+        <div>
+            <p class="workbench-eyebrow">IDENTIFICATION WORKSPACE</p>
+            <h1>菌种检测</h1>
+            <p class="workbench-description">从样本图像到候选菌种，在这里完成比对与复核。</p>
+        </div>
+        <div class="workbench-heading-actions">
+            <span class="workbench-status" id="workbench-status" data-state="empty" role="status" aria-live="polite"><span></span><span id="workbench-status-text">待上传</span></span>
+            <button type="button" class="workbench-button workbench-button-secondary" id="view-report-btn">{{ icon('file') }}查看报告</button>
+        </div>
+    </header>
 
-    {% if error_message %}
-    <div class="message-box message-error">{{ error_message }}</div>
-    {% endif %}
+    {% if message %}<div class="message-box message-info">{{ message }}</div>{% endif %}
+    {% if error_message %}<div class="message-box message-error">{{ error_message }}</div>{% endif %}
 
-    <!-- 输入表单 -->
     <form method="post" enctype="multipart/form-data" class="ai-form" id="detectionForm">
-        <!-- 第一行：输入框区域 -->
-        <div class="input-row-container">
+        <section class="input-row-container" aria-label="样品信息">
+            <div class="sample-strip-title">{{ icon('scan') }}<span>样品信息</span></div>
             <div class="input-group">
-                <label>选择文件</label>
-                <input type="file" name="image" accept="image/*" required class="input-field file-input" id="image-input">
-                <div class="file-info"></div>
+                <label for="sample-code">样品编号</label>
+                <input type="text" name="sample_code" required class="input-field text-input" id="sample-code" placeholder="输入样品编号" autocomplete="off">
             </div>
-
             <div class="input-group">
-                <label>样品编号</label>
-                <input type="text" name="sample_code" required class="input-field text-input" id="sample-code">
-            </div>
-
-            <div class="input-group">
-                <label>采集日期</label>
+                <label for="collect-date">采集日期</label>
                 <input type="date" name="collect_date" required class="input-field date-input" id="collect-date">
             </div>
-
             <div class="input-group location-group">
-                <label>采样地点<span class="location-optional-hint" id="location-optional-hint" style="display:none; color:#95a5a6; font-weight:normal;">（分类未配置，可不填）</span></label>
+                <label for="class_general">采样地点 <span class="location-optional-hint" id="location-optional-hint" style="display:none;">（分类未配置，可不填）</span></label>
                 <div class="location-dropdown-container">
                     <div class="location-levels">
-                        <select id="class_general" name="class_general" required class="location-dropdown">
-                            <option value="">请选择大类</option>
-                        </select>
-                        <div class="dropdown-arrow">▶</div>
-                        <select id="class_levelone" name="class_levelone" required disabled class="location-dropdown">
-                            <option value="">请选择一级分类</option>
-                        </select>
-                        <div class="dropdown-arrow">▶</div>
-                        <select id="class_leveltwo" name="class_leveltwo" required disabled class="location-dropdown">
-                            <option value="">请选择二级分类</option>
-                        </select>
+                        <select id="class_general" name="class_general" required class="location-dropdown" aria-label="采样地点大类"><option value="">请选择大类</option></select>
+                        <span class="dropdown-arrow" aria-hidden="true">/</span>
+                        <select id="class_levelone" name="class_levelone" required disabled class="location-dropdown" aria-label="采样地点一级分类"><option value="">请选择一级分类</option></select>
+                        <span class="dropdown-arrow" aria-hidden="true">/</span>
+                        <select id="class_leveltwo" name="class_leveltwo" required disabled class="location-dropdown" aria-label="采样地点二级分类"><option value="">请选择二级分类</option></select>
                     </div>
-                    <!-- 隐藏字段，存储完整的location -->
                     <input type="hidden" name="location" id="full_location">
                 </div>
             </div>
+        </section>
+
+        <div class="workbench-method-bar">
+            <div class="workbench-tabs" role="tablist" aria-label="检测方式">
+                <button type="button" class="workbench-tab" id="method-image-tab" role="tab" aria-selected="true" aria-controls="method-image-panel" data-method-tab="image">{{ icon('image') }}图片鉴定</button>
+                {% if config.get('APP_ROLE') == 'vendor' %}
+                <button type="button" class="workbench-tab" id="method-maldi-tab" role="tab" aria-selected="false" aria-controls="method-maldi-panel" tabindex="-1" data-method-tab="maldi">{{ icon('activity') }}MALDI-TOF</button>
+                <button type="button" class="workbench-tab" id="method-sequence-tab" role="tab" aria-selected="false" aria-controls="method-sequence-panel" tabindex="-1" data-method-tab="sequence">{{ icon('dna') }}16S 序列</button>
+                {% endif %}
+            </div>
+            <p class="workbench-method-note" id="workbench-method-note">上传培养皿或菌落图像，查看模型候选。</p>
         </div>
 
-        <!-- 第二行：培养皿预处理、YOLO框选与HwishAI识别 -->
-        <div class="row image-preview-row">
-            <div class="card image-preview-card">
-                <div class="card-header">
-                    <h4>📷 图片预览</h4>
-                </div>
-                <div class="card-content image-content">
-                    {% if image_url %}
-                    <div class="preview-grid" id="preview-grid">
-                        <div class="preview-panel">
-                            <div class="preview-label">原始图片</div>
-                            <div class="image-container">
-                                <img src="{{ image_url }}" alt="样本图片" id="sample-image">
-                            </div>
+        <section id="method-image-panel" role="tabpanel" aria-labelledby="method-image-tab" data-method-panel="image">
+            <div class="row image-preview-row">
+                <section class="card image-preview-card" aria-labelledby="image-evidence-heading">
+                    <header class="card-header">
+                        <div><span class="workbench-section-number">01 / EVIDENCE</span><h2 id="image-evidence-heading">样本图像</h2></div>
+                        <div class="preview-view-switch" role="group" aria-label="图像对照">
+                            <button type="button" data-preview-view="original" aria-pressed="true">原始图像</button>
+                            <button type="button" data-preview-view="processed" aria-pressed="false">处理图像</button>
                         </div>
-                        <div class="preview-panel">
-                            <div class="preview-label preview-label-row"><span>检测后图片</span><span class="selected-image-confidence" id="selected-image-confidence"></span></div>
-                            <div class="image-container image-container-secondary">
-                                <div class="preview-placeholder" id="detected-image-placeholder">检测后图片将在这里显示</div>
-                                <img src="" alt="检测后图片" id="detected-image" style="display: none;">
-                            </div>
+                    </header>
+                    <div class="image-upload-control input-group">
+                        <label for="image-input" class="image-upload-label">{{ icon('upload') }}<span>选择样本图片<small>JPG / PNG / BMP / WEBP · 单张小于 20 MB</small></span></label>
+                        <input type="file" name="image" accept=".jpg,.jpeg,.png,.bmp,.webp" required class="input-field file-input" id="image-input">
+                        <div class="file-info"></div>
+                    </div>
+                    <div class="card-content image-content">
+                        {% if image_url %}
+                        <div class="preview-grid" id="preview-grid">
+                            <div class="preview-panel"><div class="preview-label">原始图片</div><div class="image-container"><img src="{{ image_url }}" alt="样本图片" id="sample-image"></div></div>
+                            <div class="preview-panel"><div class="preview-label preview-label-row"><span>检测后图片</span><span class="selected-image-confidence" id="selected-image-confidence"></span></div><div class="image-container image-container-secondary"><div class="preview-placeholder" id="detected-image-placeholder">完成检测后，在这里查看处理图像</div><img src="" alt="检测后图片" id="detected-image" style="display:none;"></div></div>
                         </div>
+                        {% else %}
+                        <div class="empty-state image-empty-state"><div class="empty-state-icon">{{ icon('image') }}</div><h3>让每一次观察有据可循</h3><p>选择一张清晰的培养皿或菌落图片</p><span>保留原始图像，便于识别后对照复核</span></div>
+                        {% endif %}
                     </div>
-                    {% else %}
-                    <div class="empty-state">
-                        <div class="empty-state-icon">📁</div>
-                        <h4>暂无图片</h4>
-                        <p>请先选择图片文件</p>
-                    </div>
-                    {% endif %}
-                </div>
-            </div>
+                    <footer class="evidence-footer">{{ icon('info') }}<span>图像仅作为鉴定线索，建议结合培养条件与其他证据复核。</span></footer>
+                </section>
 
-            {#
-            <div class="card detection-result-card">
-                <div class="card-header">
-                    <h4>🎯 目标检测结果</h4>
-                </div>
-                <div class="card-content detection-content">
-                    {% if final_result %}
-                    <div class="detection-result-container">
-                        <div class="detection-strain">{{ final_result.name }}</div>
-                        <div class="detection-confidence">置信度: {{ "%.2f"|format(final_result.confidence * 100) }}%</div>
-                        <div class="detection-count">检测到 {{ detect_count }} 个目标</div>
+                <section class="card llm-card" aria-labelledby="candidate-heading">
+                    <header class="card-header smart-detect-header">
+                        <div><span class="workbench-section-number">02 / IDENTIFICATION</span><h2 id="candidate-heading">候选菌种</h2></div>
+                        <button type="button" class="btn-purple" id="orb-detect-btn">{{ icon('scan') }}检测</button>
+                    </header>
+                    <div class="card-content llm-content">
+                        <div class="candidate-intro"><span class="candidate-status-dot"></span>HwishAI 图像识别 <span>· 候选结果供人工复核</span></div>
+                        <div class="result-area" id="orb-result"><div class="candidate-empty"><span class="candidate-empty-mark">—</span><h3>等待识别结果</h3><p>上传样本图片后，点击「检测」。<br>系统将在这里展示候选菌种及相对匹配度。</p></div></div>
                     </div>
-                    {% elif results %}
-                    <div class="detection-result-container">
-                        <div class="detection-strain">多个目标</div>
-                        <div class="detection-confidence">检测到 {{ detect_count }} 个目标</div>
-                        <div class="detection-count">请检查检测结果</div>
-                    </div>
-                    {% else %}
-                    <div class="empty-state">
-                        <div class="empty-state-icon">🔍</div>
-                        <h4>未检测到目标</h4>
-                        <p>请先进行目标检测</p>
-                    </div>
-                    {% endif %}
-                </div>
+                    <footer class="candidate-footer">{{ icon('info') }}<span>选择候选仅用于准备报告；请在报告中复核后录入。</span></footer>
+                </section>
             </div>
-            #}
-
-            <div class="card llm-card">
-                <div class="card-header smart-detect-header">
-                    <h4>图片有效性检查与 HwishAI 识别</h4>
-                    <button type="button" class="btn-purple" id="orb-detect-btn">检测</button>
-                </div>
-                <div class="card-content llm-content">
-                    <div class="result-area" id="orb-result">请先上传样本图片，然后点击“检测”查看菌种候选结果。</div>
-                </div>
-            </div>
-        </div>
+        </section>
 
         {% if config.get('APP_ROLE') == 'vendor' %}
-        <!-- 第三行：MALDI-TOF质谱检测（参考谱库在我方本地，仅 vendor 模式开放） -->
-<div class="row maldi-row">
-            <div class="card maldi-chart-card">
-                <div class="card-header">
-                    <h4>📊 MALDI-TOF质谱图</h4>
-                </div>
-                <div class="card-content chart-content">
-                    <div class="maldi-upload-section">
-                        <div class="input-row">
-                            <input type="file" accept=".txt"
-                                   class="file-input" id="maldi-txt-input">
-                            <button type="button" class="btn-info" id="maldi-generate-btn">生成质谱图</button>
-                        </div>
-                        <div class="file-hint">请上传 MALDI-TOF TXT 格式文件</div>
-                    </div>
-                    <div class="chart-container">
-                        <div class="chart-placeholder" id="maldi-chart-placeholder">
-                            <div class="chart-icon">📈</div>
-                            <div class="chart-info">
-                                <h4>质谱分析图</h4>
-                                <p>请上传 TXT 文件并生成质谱图</p>
-                                <p style="font-size: 12px; margin-top: 5px;">支持：TXT 格式</p>
+        <section id="method-maldi-panel" role="tabpanel" aria-labelledby="method-maldi-tab" data-method-panel="maldi" hidden>
+            <div class="row maldi-row">
+                <section class="card maldi-chart-card">
+                    <header class="card-header"><div><span class="workbench-section-number">01 / SPECTRUM</span><h2>MALDI-TOF质谱图</h2></div>{{ icon('activity') }}</header>
+                    <div class="card-content chart-content">
+                        <div class="maldi-upload-section">
+                            <label class="field-label" for="maldi-txt-input">质谱数据文件</label>
+                            <div class="input-row">
+                                <input type="file" accept=".txt" class="file-input" id="maldi-txt-input"
+                                       data-max-bytes="{{ max_maldi_txt_bytes }}" aria-describedby="maldi-file-hint">
+                                <button type="button" class="btn-info" id="maldi-generate-btn">生成质谱图</button>
                             </div>
+                            <div class="file-hint" id="maldi-file-hint">支持 TXT，单个文件不超过 {{ max_maldi_txt_bytes // (1024 * 1024) }} MB。生成图谱后自动匹配。</div>
                         </div>
+                        <div class="chart-container"><div class="chart-placeholder" id="maldi-chart-placeholder"><div class="chart-icon">{{ icon('activity') }}</div><div class="chart-info"><h3>等待质谱数据</h3><p>图谱将在生成后显示在这里</p></div></div></div>
                     </div>
-                </div>
+                </section>
+                <section class="card maldi-result-card">
+                    <header class="card-header"><div><span class="workbench-section-number">02 / MATCHING</span><h2>MALDI-TOF检测结果</h2></div><span class="workbench-caption">参考谱库匹配</span></header>
+                    <div class="card-content result-content"><div class="result-placeholder" id="maldi-result-placeholder"><div class="result-icon">{{ icon('scan') }}</div><div class="result-info-text"><h3>等待匹配结果</h3><p>生成质谱图后，系统将自动匹配参考谱库。</p></div></div><div class="maldi-match-results" id="maldi-match-results" style="display:none;"></div></div>
+                </section>
             </div>
+        </section>
 
-            <div class="card maldi-result-card">
-                <div class="card-header">
-                    <h4>🔬 MALDI-TOF检测结果</h4>
-                </div>
-                <div class="card-content result-content">
-                    <!-- 初始状态：显示提示信息 -->
-                    <div class="result-placeholder" id="maldi-result-placeholder">
-                        <div class="result-icon">📊</div>
-                        <div class="result-info-text">
-                            <h4>等待匹配结果</h4>
-                            <p>生成质谱图后，系统将自动匹配数据库中的菌种</p>
-                        </div>
-                    </div>
-                    <!-- 匹配结果容器（初始隐藏） -->
-                    <div class="maldi-match-results" id="maldi-match-results" style="display: none;">
-                        <!-- 结果将由JavaScript动态插入 -->
-                    </div>
-                </div>
+        <section id="method-sequence-panel" role="tabpanel" aria-labelledby="method-sequence-tab" data-method-panel="sequence" hidden>
+            <div class="row rna-row">
+                <section class="card rna-input-card">
+                    <header class="card-header"><div><span class="workbench-section-number">01 / SEQUENCE</span><h2>16S RNA序列</h2></div>{{ icon('dna') }}</header>
+                    <div class="card-content rna-content"><div class="rna-upload-section"><label class="field-label" for="rna-sequence-input">序列文本</label><textarea class="rna-textarea" id="rna-sequence-input" placeholder="粘贴 FASTA 格式或纯序列文本&#10;&#10;>Sample_001&#10;ATGCGATCGATCGATCG..."></textarea><div class="rna-actions"><span class="rna-hint">支持 FASTA 或纯序列文本</span><button type="button" class="btn-gray" id="rna-clear-btn">清空</button><button type="button" class="btn-success" id="rna-match-btn">匹配</button></div></div></div>
+                </section>
+                <section class="card rna-result-card">
+                    <header class="card-header"><div><span class="workbench-section-number">02 / ALIGNMENT</span><h2>16S RNA检测结果</h2></div><span class="workbench-caption">序列比对</span></header>
+                    <div class="card-content result-content"><div class="result-placeholder" id="rna-result-placeholder"><div class="result-icon">{{ icon('dna') }}</div><div class="result-info-text"><h3>等待序列匹配</h3><p>输入序列并点击「匹配」，查看比对结果。</p></div></div><div class="rna-match-results" id="rna-match-results" style="display:none;"></div></div>
+                </section>
             </div>
-        </div>
-
-        <!-- 第四行：16S RNA检测 -->
-        <div class="row rna-row">
-            <div class="card rna-input-card">
-                <div class="card-header">
-                    <h4>🧬 16S RNA序列</h4>
-                </div>
-                <div class="card-content rna-content">
-                    <div class="rna-upload-section">
-                        <textarea
-                            class="rna-textarea"
-                            id="rna-sequence-input"
-                            placeholder="请粘贴 16S RNA 序列（FASTA 或纯序列格式）&#10;&#10;示例：&#10;ATGCGATCGATCGATCG...&#10;&#10;或&#10;>Sample_001&#10;ATGCGATCGATCGATCG..."></textarea>
-                        <div class="rna-actions">
-                            <button type="button" class="btn-success" id="rna-match-btn">匹配</button>
-                            <button type="button" class="btn-gray" id="rna-clear-btn">清空</button>
-                        </div>
-                        <div class="rna-hint">支持 FASTA 格式或纯序列文本</div>
-                    </div>
-                </div>
-            </div>
-
-            <div class="card rna-result-card">
-                <div class="card-header">
-                    <h4>🔬 16S RNA检测结果</h4>
-                </div>
-                <div class="card-content result-content">
-                    <!-- 初始状态：显示提示信息 -->
-                    <div class="result-placeholder" id="rna-result-placeholder">
-                        <div class="result-icon">🧬</div>
-                        <div class="result-info-text">
-                            <h4>等待匹配结果</h4>
-                            <p>输入 16S RNA 序列后，系统将自动匹配数据库中的菌种</p>
-                        </div>
-                    </div>
-                    <!-- 匹配结果容器（初始隐藏） -->
-                    <div class="rna-match-results" id="rna-match-results" style="display: none;">
-                        <!-- 结果将由JavaScript动态插入 -->
-                    </div>
-                </div>
-            </div>
-        </div>
+        </section>
         {% endif %}
 
-        <div class="report-action-row">
-            <button type="button" class="btn-primary" id="view-report-btn">📄 查看报告</button>
+        <div class="workbench-review-bar">
+            <div class="review-selection"><span class="review-step">03 / REVIEW</span><p id="workbench-selection" aria-live="polite">完成图片检测后，复核候选与报告。</p></div>
+            <button type="button" class="workbench-button workbench-button-primary" id="review-report-btn" disabled>复核并录入{{ icon('arrow-right') }}</button>
         </div>
+        <p class="workbench-save-note">报告中可修改样品信息和鉴定结论，点击「录入菌种数据库」后才会保存。</p>
+        <p class="workbench-save-note" id="saved-evidence-note" hidden><a id="saved-evidence-link">查看刚录入的检测资料</a></p>
 
-        <div class="report-modal" id="report-modal" style="display: none;">
+        <div class="report-modal" id="report-modal" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="report-modal-title">
             <div class="report-modal-inner">
-                <div class="report-modal-header">
-                    <h4>检测报告</h4>
-                    <button type="button" class="btn-gray" id="close-report-btn">关闭</button>
-                </div>
+                <div class="report-modal-header"><div><span class="workbench-section-number">REVIEW & RECORD</span><h2 id="report-modal-title">检测报告</h2></div><button type="button" class="btn-gray" id="close-report-btn">{{ icon('close') }}关闭</button></div>
                 <div class="report-modal-body" id="report-content"></div>
-                <div class="report-modal-footer">
-                    <button type="button" class="btn-info" id="export-report-pdf-btn">导出PDF</button>
-                    <button type="button" class="btn-success" id="save-report-btn">录入菌种数据库</button>
-                </div>
+                <div class="report-modal-footer"><span>请复核报告后录入</span><button type="button" class="btn-info" id="export-report-pdf-btn">{{ icon('file') }}导出PDF</button><button type="button" class="btn-success" id="save-report-btn">{{ icon('check') }}录入菌种数据库</button></div>
             </div>
         </div>
     </form>
-
-<!-- 引入外部JavaScript文件 -->
-<script src="{{ url_for('static', filename='js/ai_detection.js', v='20260817-pdf-details-1') }}"></script>
+</div>
+<script src="{{ url_for('static', filename='js/ai_detection.js', v='20261118-report-evidence') }}"></script>
+<script src="{{ url_for('static', filename='js/detection_workbench.js', v='20261112-workbench') }}"></script>
 {% endblock %}

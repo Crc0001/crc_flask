@@ -24,6 +24,14 @@ if not exist "%VENV%" (
     "%PY%" -m venv "%TARGET%\venv"
 )
 
+echo Validating complete offline dependency set ...
+"%VENV%" "%PKG%verify_offline_dependencies.py" --wheels "%WHEELS%" --requirements "%PKG%requirements-client.txt"
+if errorlevel 1 (
+    echo [ERROR] Offline dependencies do not match requirements-client.txt. Rebuild the package on the vendor machine.
+    pause
+    exit /b 1
+)
+
 echo Installing dependencies (offline) ...
 "%VENV%" -m pip install --no-index --find-links "%WHEELS%" -r "%PKG%requirements-client.txt"
 if errorlevel 1 (

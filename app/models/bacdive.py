@@ -1,8 +1,13 @@
 from app.extensions import db
+from app.services.knowledge_search import FULLTEXT_COLUMN_NAMES, FULLTEXT_INDEX_NAME
 
 
 class BacdiveRecord(db.Model):
     __tablename__ = "bacdive_record"
+    __table_args__ = (
+        db.Index(FULLTEXT_INDEX_NAME, *FULLTEXT_COLUMN_NAMES,
+                 mysql_prefix="FULLTEXT", mysql_with_parser="ngram").ddl_if(dialect="mysql"),
+    )
 
     id = db.Column(db.Integer, primary_key=True)
     bacdive_id = db.Column(db.Integer, nullable=False, unique=True)

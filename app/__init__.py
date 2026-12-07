@@ -21,6 +21,7 @@ from app.extensions import db, login_manager
 # client 模式不导入 MALDI 蓝图（依赖 matplotlib 等非业务包，且模块暂不出客户端）
 if Config.APP_ROLE == "vendor":
     from app.routes.maldi_matching import maldi_matching_bp
+    from app.routes.card_analysis import card_analysis_bp
 
 from app.routes.admin_accounts import admin_accounts_bp
 from app.routes.admin_console import admin_console_bp
@@ -45,6 +46,7 @@ _BLUEPRINT_PERMISSION = {
 }
 if Config.APP_ROLE == "vendor":
     _BLUEPRINT_PERMISSION["maldi_matching"] = "maldi_matching"
+    _BLUEPRINT_PERMISSION["card_analysis"] = "card_analysis"
 
 
 def _bootstrap_accounts(app):
@@ -72,6 +74,13 @@ def _bootstrap_accounts(app):
 
     marker_path = os.path.join(app.instance_path, ".bootstrap_done")
     already_bootstrapped = os.path.exists(marker_path)
+    # 只有空数据库的首次引导才初始化默认权限。已有账号也作为初始化证据，
+    # 避免标记丢失/写失败后把管理员主动清空的角色权限重新授予。
+    seed_permissions = (
+        not already_bootstrapped
+        and User.query.first() is None
+        and RolePermission.query.first() is None
+    )
 
     def _ensure_bootstrap_user(username, display_name, role, password, explicit,
                                password_env_key, must_change):
@@ -89,6 +98,10 @@ def _bootstrap_accounts(app):
                 f"（请设置环境变量 {password_env_key} 或在 instance/config.py 中配置）。"
                 "出于安全考虑，系统不再使用内置默认口令创建账号。"
             )
+        from app.services.password_policy import password_validation_error
+        password_error = password_validation_error(password, username)
+        if password_error:
+            raise RuntimeError(f"初始账号 {username} 的密码不符合要求：{password_error}")
         user = User(
             username=username,
             display_name=display_name,
@@ -119,10 +132,10 @@ def _bootstrap_accounts(app):
 
     db.session.commit()
 
-    # 权限种子：admin / operator 首次给全量默认权限（super_admin 恒为全部，不入表）
+    # 权限种子：admin / operator 仅空库首次给默认权限；空权限是有效的授权状态。
     include_maldi = Config.APP_ROLE == "vendor"
-    for role in (ROLE_ADMIN, ROLE_OPERATOR):
-        if not RolePermission.query.filter_by(role=role).first():
+    if seed_permissions:
+        for role in (ROLE_ADMIN, ROLE_OPERATOR):
             for code in default_role_permissions(include_maldi=include_maldi):
                 db.session.add(RolePermission(role=role, permission=code))
     db.session.commit()
@@ -136,15 +149,10 @@ def _bootstrap_accounts(app):
         pass
 
 
-def create_app():
-    app = Flask(__name__)
+def create_app(test_config=None, instance_path=None):
+    options = {"instance_path": instance_path} if instance_path is not None else {}
+    app = Flask(__name__, **options)
     app.config.from_object(Config)
-
-    if not Config.SECRET_KEY_EXPLICIT:
-        app.logger.warning(
-            "SECRET_KEY 未显式配置，已使用进程级随机密钥（重启后会话失效但不可伪造）。"
-            "生产部署请在 instance/config.py 配置随机 SECRET_KEY。"
-        )
 
     # 会话安全与时长
     app.config.update(
@@ -155,6 +163,14 @@ def create_app():
         REMEMBER_COOKIE_HTTPONLY=True,
         REMEMBER_COOKIE_DURATION=timedelta(days=14),
     )
+    if test_config is not None:
+        app.config.update(test_config)
+
+    if not app.config.get("SECRET_KEY_EXPLICIT"):
+        app.logger.warning(
+            "SECRET_KEY 未显式配置，已使用进程级随机密钥（重启后会话失效但不可伪造）。"
+            "生产部署请在 instance/config.py 配置随机 SECRET_KEY。"
+        )
 
     db.init_app(app)
     login_manager.init_app(app)
@@ -171,6 +187,7 @@ def create_app():
     app.register_blueprint(strain_showcase_bp)
     if Config.APP_ROLE == "vendor":
         app.register_blueprint(maldi_matching_bp)
+        app.register_blueprint(card_analysis_bp)
 
     def _get_csrf_token():
         """会话级 CSRF Token（登录成功后保持不变，便于前端 meta 标签复用）。"""
@@ -182,9 +199,21 @@ def create_app():
 
     app.jinja_env.globals["csrf_token"] = _get_csrf_token
 
+    def _get_csp_nonce():
+        nonce = request.environ.get("hwishai.csp_nonce")
+        if nonce is None:
+            nonce = secrets.token_urlsafe(24)
+            request.environ["hwishai.csp_nonce"] = nonce
+        return nonce
+
+    app.jinja_env.globals["csp_nonce"] = _get_csp_nonce
+
     @app.before_request
     def _require_login():
         # 页面与业务 API 统一要求登录会话；/api/v1/* 走 Token 鉴权
+        if (request.endpoint is None and request.path.startswith("/api/")
+                and getattr(request.routing_exception, "code", None) == 404):
+            return None
         if request.endpoint in _PUBLIC_ENDPOINTS:
             return None
         if request.endpoint and request.endpoint.startswith("remote_api."):
@@ -232,8 +261,8 @@ def create_app():
         """CSRF 防护：状态变更请求必须携带会话 CSRF Token（表单域 csrf_token 或
         X-CSRF-Token 头，前端全局 fetch 包装会自动注入）。
 
-        豁免：GET/HEAD/OPTIONS；static/healthz；remote_api（Bearer 自管）；
-        /api/*（业务 API，SameSite=Lax + 同源 fetch 头注入已覆盖）。
+        豁免：GET/HEAD/OPTIONS；static/healthz；remote_api（Bearer 自管）。
+        会话认证的业务 /api/* 与普通表单统一校验 Token；浏览器明确标记为跨站的请求拒绝。
         """
         if request.method in ("GET", "HEAD", "OPTIONS"):
             return None
@@ -243,20 +272,29 @@ def create_app():
             return None
         if request.endpoint.startswith("remote_api."):
             return None
-        if request.path.startswith("/api/"):
-            return None
+        if (request.endpoint == "ai_detection.save_detection_report"
+                and request.mimetype == "multipart/form-data"
+                and request.max_content_length == Config.MAX_CONTENT_LENGTH):
+            from app.services.report_evidence import REPORT_SAVE_MAX_BYTES
 
+            # A saved report can include two independently bounded images and the original TXT.
+            request.max_content_length = REPORT_SAVE_MAX_BYTES
+        # HTTPS 中继可能通过 HTTP 访问本机；不把浏览器 Origin 与上游 WSGI URL 比较，
+        # 也不自行信任 X-Forwarded-*。会话 Token 是主要校验依据。
+        cross_site = request.headers.get("Sec-Fetch-Site", "").lower() == "cross-site"
         expected = session.get("_csrf_token") or ""
         supplied = (
             request.headers.get("X-CSRF-Token")
             or request.form.get("csrf_token")
             or ""
         )
-        if expected and supplied and hmac.compare_digest(expected, supplied):
+        if (not cross_site and expected and supplied
+                and hmac.compare_digest(expected.encode("utf-8"), supplied.encode("utf-8"))):
             return None
 
-        if request.path.startswith(("/admin/", "/strain_db/")):
-            return jsonify({"success": False, "message": "页面已过期，请刷新后重试"}), 400
+        if request.path.startswith(("/api/", "/admin/", "/strain_db/")):
+            message = "请求来源校验失败，请从系统页面重试" if cross_site else "页面已过期，请刷新后重试"
+            return jsonify({"success": False, "message": message}), 403 if cross_site else 400
         return render_template("403.html"), 403
 
     @app.errorhandler(403)
@@ -284,17 +322,18 @@ def create_app():
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
         response.headers.setdefault("Referrer-Policy", "same-origin")
-        # 页面存在内联样式/脚本与外部 CDN（分析页 Chart.js、知识库外链图），
-        # 采用"默认同源 + 白名单放行"的中等强度 CSP。
+        # Chart/Motion 均为本地资源；现有内联脚本以逐请求 nonce 授权。
+        # 保留 style 内联兼容旧表单及动态样式、远程知识库图片仅在 img-src 放行。
         response.headers.setdefault(
             "Content-Security-Policy",
             "default-src 'self'; "
-            "script-src 'self' 'unsafe-inline' https:; "
+            f"script-src 'self' 'nonce-{_get_csp_nonce()}'; "
+            "script-src-attr 'none'; "
             "style-src 'self' 'unsafe-inline'; "
             "img-src 'self' data: blob: http: https:; "
-            "connect-src 'self' https:; "
-            "font-src 'self' data: http: https:; "
-            "object-src 'none'; frame-ancestors 'self'; base-uri 'self'",
+            "connect-src 'self'; "
+            "font-src 'self' data:; "
+            "object-src 'none'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'",
         )
         return response
 

@@ -7,7 +7,7 @@
     全部（顺序跑两遍）：    tests\\run_all_tests.bat
 
 测试说明：
-- 集成测试直接连开发库 crc_ai；所有写操作使用一次性数据并在 teardown 清理。
+- 集成测试使用临时 SQLite 数据库和文件目录，不连接开发库。
 - 识别类用例不校验具体菌种（准确率由 eval_strain_recognition.py 评测），只校验管线与返回结构。
 """
 import io
@@ -39,7 +39,7 @@ from app.models.user import (  # noqa: E402
     ROLE_ADMIN,
     ROLE_OPERATOR,
     User,
-    default_role_permissions,
+    get_role_permissions,
     set_role_permissions,
 )
 
@@ -54,26 +54,64 @@ def pytest_configure(config):
 
 
 @pytest.fixture(scope="session")
-def app():
-    return create_app()
+def app(tmp_path_factory):
+    instance_dir = tmp_path_factory.mktemp("instance")
+    test_app = create_app({
+        "TESTING": True,
+        "SECRET_KEY": "test-session-secret",
+        "SQLALCHEMY_DATABASE_URI": "sqlite:///:memory:",
+        "VENDOR_API_TOKENS": {VENDOR_TOKEN: "测试客户A"},
+        "HWISHAI_API_BASE_URL": "",
+        "HWISHAI_API_TOKEN": "",
+        "BOOTSTRAP_SUPERADMIN_USERNAME": "hwishai",
+        "BOOTSTRAP_SUPERADMIN_PASSWORD": "TestBootstrap123",
+        "BOOTSTRAP_SUPERADMIN_PASSWORD_EXPLICIT": True,
+        "BOOTSTRAP_ADMIN_USERNAME": "admin",
+        "BOOTSTRAP_ADMIN_PASSWORD": "TestBootstrap123",
+        "BOOTSTRAP_ADMIN_PASSWORD_EXPLICIT": True,
+    }, instance_path=str(instance_dir))
+    # 保留源码模板路径；上传与结果图仅写到本次测试的临时目录。
+    test_app.template_folder = os.path.join(test_app.root_path, "templates")
+    test_app.root_path = str(tmp_path_factory.mktemp("app"))
+    test_app.static_folder = os.path.join(test_app.root_path, "static")
+    for folder in ("uploads", "results", "maldi_uploads", "maldi_results"):
+        os.makedirs(os.path.join(test_app.static_folder, folder))
+    with test_app.app_context():
+        db.create_all()
+        if IS_VENDOR:
+            from app.models.bacdive import BacdiveRecord
+
+            db.session.add(BacdiveRecord(
+                bacdive_id=1,
+                genus_name="Bacillus",
+                species_name="Bacillus subtilis",
+                full_scientific_name="Bacillus subtilis",
+                raw_json={},
+            ))
+            db.session.commit()
+    yield test_app
+    with test_app.app_context():
+        db.session.remove()
+        db.engine.dispose()
 
 
 @pytest.fixture()
 def client(app):
-    """测试客户端：自动为所有 POST 注入会话 CSRF Token 头（对应后端 _csrf_protect）。
+    """测试客户端：为状态变更方法注入会话 CSRF Token 头（对应后端 _csrf_protect）。
 
     需要测"无 token 被拒"的用例请自行 app.test_client() 构造裸客户端。
     """
     c = app.test_client()
-    _orig_post = c.post
+    def with_csrf(method):
+        def send(*args, **kwargs):
+            headers = dict(kwargs.get("headers") or {})
+            headers.setdefault("X-CSRF-Token", _csrf_for(c))
+            kwargs["headers"] = headers
+            return method(*args, **kwargs)
+        return send
 
-    def post(*args, **kwargs):
-        headers = dict(kwargs.get("headers") or {})
-        headers.setdefault("X-CSRF-Token", _csrf_for(c))
-        kwargs["headers"] = headers
-        return _orig_post(*args, **kwargs)
-
-    c.post = post
+    for name in ("post", "put", "patch", "delete"):
+        setattr(c, name, with_csrf(getattr(c, name)))
     return c
 
 
@@ -175,12 +213,16 @@ def temp_operator(app, temp_user):
 
 @pytest.fixture()
 def restore_permissions(app):
-    """权限用例结束恢复 admin/operator 默认权限。"""
+    """权限用例结束恢复测试前状态，包含空授权。"""
+    with app.app_context():
+        previous = {
+            role: get_role_permissions(role)
+            for role in (ROLE_ADMIN, ROLE_OPERATOR)
+        }
     yield
     with app.app_context():
-        include_maldi = IS_VENDOR
-        set_role_permissions(ROLE_ADMIN, default_role_permissions(include_maldi=include_maldi))
-        set_role_permissions(ROLE_OPERATOR, default_role_permissions(include_maldi=include_maldi))
+        for role, permissions in previous.items():
+            set_role_permissions(role, permissions)
         db.session.commit()
 
 

@@ -13,6 +13,11 @@ from app.extensions import db
 from app.models.maldi_reference import MaldiReference
 from app.models.strain import Strain, Strain16S
 from app.models.user import audit
+from app.services.evidence_inputs import (
+    MAX_MALDI_TXT_BYTES,
+    MAX_MALDI_TXT_LABEL,
+    normalize_16s_sequence,
+)
 from app.services.maldi_matching import (
     parse_maldi_txt_from_bytes,
     match_query_against_references,
@@ -23,12 +28,6 @@ from difflib import SequenceMatcher
 import time
 
 maldi_matching_bp = Blueprint('maldi_matching', __name__)
-
-# MALDI TXT 单文件大小上限（质谱峰文件正常只有几十 KB）
-_MAX_MALDI_TXT_BYTES = 2 * 1024 * 1024
-
-# 16S 查询序列长度上限（SequenceMatcher 为 O(n·m)，超长序列 = 算法级 DoS）
-_MAX_16S_QUERY_LENGTH = 2000
 
 # 16S 参考序列进程内缓存（60s）：避免每个请求重查+全量大写清洗
 _REF16S_CACHE = {"ts": 0.0, "data": []}
@@ -122,11 +121,11 @@ def maldi_match():
             })
 
         # 读取文件内容
-        file_bytes = file.read()
-        if len(file_bytes) > _MAX_MALDI_TXT_BYTES:
+        file_bytes = file.read(MAX_MALDI_TXT_BYTES + 1)
+        if len(file_bytes) > MAX_MALDI_TXT_BYTES:
             return jsonify({
                 'success': False,
-                'message': 'TXT 文件过大（单文件上限 2MB）'
+                'message': f'TXT 文件过大（单文件上限 {MAX_MALDI_TXT_LABEL}）'
             })
 
         # 解析文件
@@ -292,11 +291,11 @@ def add_reference():
             })
 
         # 读取并解析文件
-        file_bytes = file.read()
-        if len(file_bytes) > _MAX_MALDI_TXT_BYTES:
+        file_bytes = file.read(MAX_MALDI_TXT_BYTES + 1)
+        if len(file_bytes) > MAX_MALDI_TXT_BYTES:
             return jsonify({
                 'success': False,
-                'message': 'TXT 文件过大（单文件上限 2MB）'
+                'message': f'TXT 文件过大（单文件上限 {MAX_MALDI_TXT_LABEL}）'
             })
         parsed_data = parse_maldi_txt_from_bytes(file_bytes)
 
@@ -528,41 +527,25 @@ def match_16s():
             ],
             "query_info": {
                 "length": int,
-                "preview": str  # 前50个字符预览
+                "preview": str, # 前50个字符预览
+                "sequence": str # 实际用于匹配的序列
             }
         }
     """
     try:
-        # 获取序列数据
-        if request.is_json:
-            data = request.get_json()
-            sequence = data.get('sequence', '')
-        else:
-            sequence = request.form.get('sequence', '')
-
-        # 清理序列（移除空白字符、换行符）
-        sequence = ''.join(sequence.split()).upper()
-
-        if not sequence:
+        data = request.get_json() if request.is_json else request.form
+        if request.is_json and not isinstance(data, dict):
             return jsonify({
                 'success': False,
                 'message': '请输入 16S RNA 序列'
             })
-
-        if len(sequence) < 50:
-            return jsonify({
-                'success': False,
-                'message': '序列长度过短（至少需要50个碱基）'
-            })
-
-        if len(sequence) > _MAX_16S_QUERY_LENGTH:
-            return jsonify({
-                'success': False,
-                'message': f'序列过长（上限 {_MAX_16S_QUERY_LENGTH} 个碱基）'
-            })
+        try:
+            sequence = normalize_16s_sequence(data.get('sequence', ''))
+        except ValueError as exc:
+            return jsonify({'success': False, 'message': str(exc)})
 
         # 获取参数
-        top_k = int(request.form.get('top_k', 5) if not request.is_json else request.get_json().get('top_k', 5))
+        top_k = int(data.get('top_k', 5))
 
         # 查询 16S 参考序列（进程内缓存，避免每请求全量清洗）
         references = _get_16s_references()
@@ -613,7 +596,8 @@ def match_16s():
             'candidates': top_candidates,
             'query_info': {
                 'length': len(sequence),
-                'preview': sequence[:50] + ('...' if len(sequence) > 50 else '')
+                'preview': sequence[:50] + ('...' if len(sequence) > 50 else ''),
+                'sequence': sequence,
             }
         })
 

@@ -1,217 +1,184 @@
 {% extends "layout.html" %}
+{% from "_icons.html" import icon %}
 {% block title %}趋势分析 - AI菌种分析系统{% endblock %}
 
 {% block extra_css %}
-<link rel="stylesheet" href="{{ url_for('static', filename='css/analysis.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/analysis.css', v='20261118-dashboard') }}">
 {% endblock %}
 
+{% macro data_table(key, title, columns) %}
+<details class="analysis-table-details">
+    <summary>查看数据表</summary>
+    <div class="analysis-table-scroll" role="region" aria-label="{{ title }}数据表" tabindex="0">
+        <table aria-label="{{ title }}">
+            <thead>
+                <tr>{% for column in columns %}<th scope="col">{{ column }}</th>{% endfor %}</tr>
+            </thead>
+            <tbody id="{{ key }}-rows"></tbody>
+        </table>
+    </div>
+</details>
+{% endmacro %}
+
 {% block content %}
-<div class="analysis-container">
-    <!-- 页面标题区 -->
-    <div class="page-header">
-        <h1>📈 趋势分析</h1>
-        <p class="page-subtitle">可视化分析菌种检测数据的时间趋势和分布</p>
-    </div>
+<main class="analysis-container" aria-labelledby="analysis-heading">
+    <header class="analysis-heading">
+        <div>
+            <h1 id="analysis-heading">趋势分析</h1>
+            <p>查看菌种检测后保存的记录，了解记录量、菌种构成与采样地点分布。</p>
+        </div>
+        {% if current_user.has_perm('strain_db') %}
+        <a class="analysis-source" href="{{ url_for('strain_db.index') }}">
+            {{ icon('database') }}<span>数据来源 · 菌种数据库</span>{{ icon('arrow-up-right') }}
+        </a>
+        {% else %}
+        <span class="analysis-source">{{ icon('database') }}数据来源 · 菌种数据库</span>
+        {% endif %}
+    </header>
 
-    <!-- 筛选条件表单 -->
-    <div class="filter-section">
-        <form id="analysis-form" class="filter-form">
-            <div class="filter-row">
-                <div class="filter-item">
-                    <label for="start_date">
-                        📅 开始时间
-                    </label>
-                    <input type="date" id="start_date" name="start_date" class="form-control" value="{{ start_date }}">
-                </div>
+    <form id="analysis-form" class="analysis-panel analysis-filter" method="get"
+          action="{{ url_for('analysis.dashboard_data') }}" data-today="{{ now.strftime('%Y-%m-%d') }}">
+        <div class="analysis-presets" role="group" aria-label="快捷日期范围">
+            <span class="analysis-filter-label">快捷范围</span>
+            {% for days, label in [(7, '近 7 天'), (30, '近 30 天'), (90, '近 90 天'), (365, '近 365 天')] %}
+            <button type="button" data-days="{{ days }}" aria-pressed="false">{{ label }}</button>
+            {% endfor %}
+        </div>
+        <div class="analysis-filter-fields">
+            <label for="start_date">开始日期
+                <input type="date" id="start_date" name="start_date" value="{{ start_date }}" required>
+            </label>
+            <label for="end_date">结束日期
+                <input type="date" id="end_date" name="end_date" value="{{ end_date }}" required>
+            </label>
+            <label for="granularity">时间粒度
+                <select id="granularity" name="granularity">
+                    <option value="day" {% if granularity == 'day' %}selected{% endif %}>按天</option>
+                    <option value="week" {% if granularity == 'week' %}selected{% endif %}>按周</option>
+                    <option value="month" {% if granularity == 'month' %}selected{% endif %}>按月</option>
+                </select>
+            </label>
+            <button id="analysis-submit" class="analysis-apply" type="submit">更新统计</button>
+        </div>
+    </form>
 
-                <div class="filter-item">
-                    <label for="end_date">
-                        📅 结束时间
-                    </label>
-                    <input type="date" id="end_date" name="end_date" class="form-control" value="{{ end_date }}">
-                </div>
+    <p id="analysis-status" class="analysis-status" role="status">正在加载趋势数据…</p>
+    <p id="analysis-error" class="analysis-error" role="alert" hidden></p>
 
-                <div class="filter-item">
-                    <label for="type">
-                        📊 统计类型
-                    </label>
-                    <select id="type" name="type" class="form-select">
-                        <option value="strain" {% if chart_type == 'strain' %}selected{% endif %}>菌种出现次数</option>
-                        <option value="location" {% if chart_type == 'location' %}selected{% endif %}>采样地点</option>
-                    </select>
-                </div>
-
-                <div class="filter-item">
-                    <label for="granularity">
-                        🗂 时间粒度
-                    </label>
-                    <select id="granularity" name="granularity" class="form-select">
-                        <option value="day" {% if granularity == 'day' %}selected{% endif %}>按天</option>
-                        <option value="week" {% if granularity == 'week' %}selected{% endif %}>按周</option>
-                        <option value="month" {% if granularity == 'month' %}selected{% endif %}>按月</option>
-                    </select>
-                </div>
-
-                <div class="filter-item">
-                    <label>&nbsp;</label>
-                    <button type="submit" class="btn btn-primary btn-generate">
-                        📊 生成图表
-                    </button>
-                </div>
-            </div>
-        </form>
-    </div>
-
-    <div class="content-grid">
-        <!-- 左侧：主要图表 -->
-        <div class="main-chart-section">
-            <div class="chart-card">
-                <div class="chart-header">
-                    <h3>
-                        📊
-                        <span id="chart-title">
-                            {% if chart_type == 'strain' %}
-                                菌种出现次数趋势分析
-                            {% else %}
-                                采样地点分布分析
-                            {% endif %}
-                        </span>
-                    </h3>
-                </div>
-
-                <div class="chart-container">
-                    <div class="loading-overlay" id="chart-loading">
-                        <div class="loading-content">
-                            <div class="spinner"></div>
-                            <p>加载图表数据中...</p>
-                        </div>
-                    </div>
-                    <canvas id="main-chart"></canvas>
-                </div>
-
-                <div class="chart-footer">
-                    <div class="time-range-info">
-                        📆
-                        <span id="time-range-text">{{ start_date }} 至 {{ end_date }}</span>
-                    </div>
-                    <div class="data-points-info">
-                        🗄
-                        <span>数据点: <span id="data-points-count">0</span></span>
-                    </div>
-                </div>
-            </div>
+    <section id="analysis-results" class="analysis-results" aria-label="统计结果" hidden>
+        <div class="analysis-result-context">
+            <h2>统计概览</h2>
+            <p id="analysis-range">{{ start_date }} 至 {{ end_date }}</p>
         </div>
 
-        <!-- 右侧：统计信息 -->
-        <div class="stats-section">
-            <!-- 数据统计卡片 -->
-            <div class="stats-card">
-                <div class="stats-header">
-                    <h4>🥧 数据统计</h4>
-                </div>
-                <div class="stats-body">
-                    <div class="stat-item">
-                        <div class="stat-label">
-                            🔍 统计类型
-                        </div>
-                        <div class="stat-value" id="stat-type">
-                            {% if chart_type == 'strain' %}菌种出现次数{% else %}采样地点{% endif %}
-                        </div>
-                    </div>
-
-                    <div class="stat-item">
-                        <div class="stat-label">
-                            🕒 时间范围
-                        </div>
-                        <div class="stat-value" id="stat-date-range">
-                            {{ start_date }} 至 {{ end_date }}
-                        </div>
-                    </div>
-
-                    <div class="stat-item">
-                        <div class="stat-label">
-                            📅 时间粒度
-                        </div>
-                        <div class="stat-value" id="stat-granularity">
-                            {% if granularity == 'day' %}按天
-                            {% elif granularity == 'week' %}按周
-                            {% else %}按月{% endif %}
-                        </div>
-                    </div>
-
-                    <div class="stat-item">
-                        <div class="stat-label">
-                            🗂 数据系列
-                        </div>
-                        <div class="stat-value" id="stat-datasets">0</div>
-                    </div>
-
-                    <div class="stat-item">
-                        <div class="stat-label">
-                            📈 总样本数
-                        </div>
-                        <div class="stat-value" id="stat-total">0</div>
-                    </div>
-
-                    <div class="stat-item highlight">
-                        <div class="stat-label">
-                            📈 数据点总数
-                        </div>
-                        <div class="stat-value" id="stat-data-points">0</div>
-                    </div>
-                </div>
+        <dl class="analysis-kpis" aria-label="关键统计">
+            <div class="analysis-panel analysis-kpi analysis-kpi-total">
+                <dt>{{ icon('file') }}保存记录</dt>
+                <dd class="analysis-kpi-value" id="stat-total">—</dd>
+                <dd class="analysis-kpi-note">每条样品记录计 1 次</dd>
             </div>
+            <div class="analysis-panel analysis-kpi">
+                <dt>{{ icon('layers') }}已记录菌种</dt>
+                <dd class="analysis-kpi-value" id="stat-strains">—</dd>
+                <dd class="analysis-kpi-note"><span id="stat-missing-strain">—</span> 条未填写菌种</dd>
+            </div>
+            <div class="analysis-panel analysis-kpi">
+                <dt>{{ icon('pin') }}已记录采样地点</dt>
+                <dd class="analysis-kpi-value" id="stat-locations">—</dd>
+                <dd class="analysis-kpi-note"><span id="stat-missing-location">—</span> 条未填写地点</dd>
+            </div>
+            <div class="analysis-panel analysis-kpi">
+                <dt>{{ icon('calendar') }}有记录的时段</dt>
+                <dd class="analysis-kpi-value" id="stat-periods">—</dd>
+                <dd class="analysis-kpi-note">按所选时间粒度统计</dd>
+            </div>
+        </dl>
 
-            <!-- 图例卡片 -->
-            <div class="legend-card">
-                <div class="legend-header">
-                    <h4>📋 数据系列</h4>
-                    <span class="legend-count" id="legend-count">0项</span>
-                </div>
-                <div class="legend-body">
-                    <div id="chart-legend" class="legend-list">
-                        <div class="empty-legend">
-                            📊
-                            <p>暂无数据</p>
-                        </div>
+        <section id="analysis-empty" class="analysis-panel analysis-empty" aria-labelledby="analysis-empty-title" hidden>
+            {{ icon('chart') }}
+            <div>
+                <h2 id="analysis-empty-title">所选日期范围暂无保存的记录</h2>
+                <p>可扩大日期范围，或在菌种检测页保存报告后再更新统计。</p>
+            </div>
+        </section>
+
+        <div id="analysis-charts" class="analysis-charts" hidden>
+            <section class="analysis-panel analysis-card analysis-card-wide" aria-labelledby="analysis-trend-title">
+                <header class="analysis-card-header analysis-detail-header">
+                    {{ icon('activity') }}
+                    <div>
+                        <h2 id="analysis-trend-title">保存记录量趋势</h2>
+                        <p>按每条样品记录的最近检测日期统计，无记录的时段显示为 0。</p>
                     </div>
+                    <label for="analysis-trend-mode" class="analysis-dimension">显示方式
+                        <select id="analysis-trend-mode">
+                            <option value="period">分时段</option>
+                            <option value="cumulative">区间累计</option>
+                        </select>
+                    </label>
+                </header>
+                <div class="analysis-chart-canvas">
+                    <canvas id="trend-chart" role="img" aria-labelledby="analysis-trend-title"></canvas>
                 </div>
-            </div>
+                {{ data_table('trend', '保存记录量趋势', ['时间', '记录数', '区间累计']) }}
+            </section>
 
-            <!-- 操作提示 -->
-            <div class="tips-card">
-                <div class="tips-header">
-                    <h4>💡 使用提示</h4>
+            <section class="analysis-panel analysis-card" aria-labelledby="analysis-strain-title">
+                <header class="analysis-card-header">
+                    {{ icon('layers') }}
+                    <div>
+                        <h2 id="analysis-strain-title">菌种构成</h2>
+                        <p>按记录数显示前 8 个菌种及其占比，其余合并为「其他」，未填写单列。</p>
+                    </div>
+                </header>
+                <div class="analysis-composition">
+                    <div class="analysis-chart-canvas analysis-chart-ring">
+                        <canvas id="strain-chart" role="img" aria-labelledby="analysis-strain-title"></canvas>
+                    </div>
+                    <ul id="strain-legend" class="analysis-legend" aria-label="菌种构成图例"></ul>
                 </div>
-                <div class="tips-body">
-                    <ul class="tips-list">
-                        <li>
-                            🖱
-                            <span>切换统计类型分析不同维度</span>
-                        </li>
-                        <li>
-                            🎚
-                            <span>调整筛选条件后点击"生成图表"</span>
-                        </li>
-                        <li>
-                            🔎
-                            <span>鼠标悬停在图表上查看详细数据</span>
-                        </li>
-                        <li>
-                            ℹ️
-                            <span>菌种出现次数 = 菌种被检测到的样本数</span>
-                        </li>
-                    </ul>
+                {{ data_table('strain', '菌种构成', ['菌种', '记录数', '占比']) }}
+            </section>
+
+            <section class="analysis-panel analysis-card" aria-labelledby="analysis-location-title">
+                <header class="analysis-card-header">
+                    {{ icon('pin') }}
+                    <div>
+                        <h2 id="analysis-location-title">采样地点排名</h2>
+                        <p>显示记录数最多的 8 个地点，其余合并为「其他」，未填写单列。</p>
+                    </div>
+                </header>
+                <div class="analysis-chart-canvas analysis-chart-bars">
+                    <canvas id="location-chart" role="img" aria-labelledby="analysis-location-title"></canvas>
                 </div>
-            </div>
+                {{ data_table('location', '采样地点排名', ['采样地点', '记录数', '占比']) }}
+            </section>
+
+            <section class="analysis-panel analysis-card analysis-card-wide" aria-labelledby="analysis-detail-title">
+                <header class="analysis-card-header analysis-detail-header">
+                    {{ icon('chart') }}
+                    <div>
+                        <h2 id="analysis-detail-title">分类趋势</h2>
+                        <p>按时间对比记录最多的 5 个类别，其余合并为「其他」，未填写单列。</p>
+                    </div>
+                    <label for="type" class="analysis-dimension">分类维度
+                        <select id="type">
+                            <option value="strain" {% if chart_type == 'strain' %}selected{% endif %}>按菌种</option>
+                            <option value="location" {% if chart_type == 'location' %}selected{% endif %}>按采样地点</option>
+                        </select>
+                    </label>
+                </header>
+                <div class="analysis-chart-canvas">
+                    <canvas id="detail-chart" role="img" aria-labelledby="analysis-detail-title"></canvas>
+                </div>
+                {{ data_table('detail', '分类趋势', ['时间', '分类', '记录数']) }}
+            </section>
         </div>
-    </div>
-</div>
-
-<!-- 图表库（本地文件，离线可用；外网 CDN 已移除） -->
-<script src="{{ url_for('static', filename='js/chart.umd.min.js') }}"></script>
+    </section>
+</main>
 {% endblock %}
 
 {% block extra_js %}
-<script src="{{ url_for('static', filename='js/analysis.js') }}"></script>
+<script src="{{ url_for('static', filename='js/chart.umd.min.js') }}" defer></script>
+<script src="{{ url_for('static', filename='js/analysis.js', v='20261118-dashboard') }}" defer></script>
 {% endblock %}

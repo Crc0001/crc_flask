@@ -9,6 +9,7 @@ from flask_login import current_user, login_required
 from functools import wraps
 
 from app.extensions import db
+from app.services.password_policy import password_validation_error
 from app.models.user import (
     ROLE_ADMIN,
     ROLE_OPERATOR,
@@ -76,8 +77,9 @@ def create():
         return jsonify({"success": False, "message": "用户名不能为空"}), 400
     if role is None:
         return jsonify({"success": False, "message": "无权创建该角色的账号"}), 403
-    if len(password) < 8:
-        return jsonify({"success": False, "message": "密码至少 8 位"}), 400
+    password_error = password_validation_error(password, username)
+    if password_error:
+        return jsonify({"success": False, "message": password_error}), 400
     if User.query.filter_by(username=username).first():
         return jsonify({"success": False, "message": "用户名已存在"}), 400
 
@@ -144,8 +146,9 @@ def reset_password(user_id):
 
     password = request.form.get("password") or ""
     force_change = request.form.get("force_change") == "1"
-    if len(password) < 8:
-        return jsonify({"success": False, "message": "新密码至少 8 位"}), 400
+    password_error = password_validation_error(password, target.username)
+    if password_error:
+        return jsonify({"success": False, "message": password_error}), 400
 
     target.set_password(password)
     target.must_change_password = force_change

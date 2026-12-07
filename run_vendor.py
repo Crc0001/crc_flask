@@ -3,7 +3,7 @@
 使用方式：
     python run_vendor.py
 
-端口与监听地址来自配置（SERVER_HOST/SERVER_PORT，默认 0.0.0.0:8355）。
+端口与监听地址来自配置（SERVER_HOST/SERVER_PORT，默认 127.0.0.1:8355）。
 仅在本机/内网运行，对外出口由云中继（frp/Caddy）负责，勿直接暴露公网。
 
 安全策略：生产模式拒绝使用随机兜底的会话密钥与默认数据库连接，
@@ -18,6 +18,7 @@ from waitress import serve
 
 from app import create_app
 from app.config import Config
+from app.services.connection_guard import create_guarded_server
 
 app = create_app()
 
@@ -39,7 +40,7 @@ def _check_production_config():
 
 if __name__ == "__main__":
     _check_production_config()
-    host = app.config.get("SERVER_HOST", "0.0.0.0")
+    host = app.config.get("SERVER_HOST", "127.0.0.1")
     port = int(os.environ.get("SERVER_PORT") or app.config.get("SERVER_PORT", 8355))
     print(f"[HwishAI] vendor 服务启动: http://{host}:{port}", flush=True)
-    serve(app, host=host, port=port, threads=4, channel_timeout=600)
+    serve(app, host=host, port=port, threads=4, _server=create_guarded_server)

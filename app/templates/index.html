@@ -1,14 +1,90 @@
 {% extends "layout.html" %}
-
-{% block title %}首页{% endblock %}
+{% from '_icons.html' import icon %}
+{% block title %}工作空间首页{% endblock %}
+{% block extra_css %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/home.css') }}">
+{% endblock %}
 
 {% block content %}
-<h1>系统启动成功 ✅</h1>
-<p>请从左侧菜单选择功能模块：</p>
-
-<ul>
-    <li>🧫 菌种检测</li>
-    <li>📚 菌种数据库</li>
-    <li>📈 趋势分析</li>
-</ul>
+<main class="home-page" data-home>
+    <header class="home-welcome">
+        <div><p class="home-eyebrow">YOUR LAB, CONNECTED</p><p class="home-greeting">{{ current_user.display_name or current_user.username }}，欢迎回到工作空间。</p></div>
+        <span class="home-workspace-label">HwishAI / 微生物管理</span>
+    </header>
+    <section class="home-hero" aria-label="产品介绍" aria-roledescription="轮播" data-home-hero>
+        <div class="home-hero-copy">
+            <p class="home-eyebrow">A CLOSER LOOK AT MICROBIOLOGY</p>
+            <div class="home-introductions" aria-live="off">
+                <div class="home-introduction" data-home-slide-panel="0" role="group" aria-roledescription="幻灯片" aria-label="第 1 段，共 3 段" aria-hidden="false">
+                    <h1>让每一次发现，<span>都有迹可循。</span></h1>
+                    <p class="home-hero-description">从培养皿图像到菌种档案，让识别、知识与实验记录，在一个工作空间内衔接。</p>
+                </div>
+                <div class="home-introduction" data-home-slide-panel="1" role="group" aria-roledescription="幻灯片" aria-label="第 2 段，共 3 段" aria-hidden="true" inert hidden>
+                    <h1>让知识，<span>回到实验现场。</span></h1>
+                    <p class="home-hero-description">在菌种知识库查询本地录入的菌种资料，为日常检测与结果比对提供参考。</p>
+                </div>
+                <div class="home-introduction" data-home-slide-panel="2" role="group" aria-roledescription="幻灯片" aria-label="第 3 段，共 3 段" aria-hidden="true" inert hidden>
+                    <h1>把实验过程，<span>连接成记录。</span></h1>
+                    <p class="home-hero-description">在菌种数据库查询和管理检测后保存的记录，追溯样品信息与检测结果。</p>
+                </div>
+            </div>
+            <div class="home-hero-actions">
+                {% if home_modules %}<a class="home-button home-button-primary" href="{{ home_modules[0].url }}">{{ home_modules[0].action }}{{ icon('arrow-up-right') }}</a>{% endif %}
+                <a class="home-button home-button-secondary" href="#home-guide">探索工作流程{{ icon('arrow-right') }}</a>
+            </div>
+            <div class="home-slider-tools" role="group" aria-label="产品介绍控制">
+                {% for label in ['发现与识别', '知识与参考', '实验与记录'] %}
+                <button class="home-slide-dot" type="button" data-home-slide="{{ loop.index0 }}" aria-label="{{ label }}" aria-pressed="{{ 'true' if loop.first else 'false' }}"><span></span></button>
+                {% endfor %}
+                <span class="home-slide-count" data-home-slide-count>01 / 03</span>
+                <button class="home-player" type="button" data-home-play aria-pressed="true"><span data-home-play-icon hidden>{{ icon('play') }}</span><span data-home-pause-icon>{{ icon('pause') }}</span><span data-home-play-label>暂停介绍</span></button>
+            </div>
+        </div>
+        <div class="home-science" role="img" aria-label="抽象培养皿与图像、知识连接的概念示意">
+            <div class="home-orbit"><span class="home-orbit-ring"></span><div class="home-dish"><span class="home-colony"></span><span class="home-colony"></span><span class="home-colony"></span><span class="home-colony"></span><span class="home-colony"></span><span class="home-colony"></span></div></div>
+            <div class="home-science-tag home-tag-image">{{ icon('focus') }}<span data-home-image-tag>图像 · 发现</span></div>
+            <div class="home-science-tag home-tag-knowledge">{{ icon('layers') }}<span data-home-knowledge-tag>知识 · 连接</span></div>
+            <span class="home-science-caption">OBSERVE / UNDERSTAND / RECORD</span>
+        </div>
+    </section>
+    <section class="home-guide-section" id="home-guide" aria-labelledby="home-guide-title">
+        <header class="home-section-head"><div><p class="home-eyebrow">EXPLORE YOUR WORKSPACE</p><h2 id="home-guide-title">从样品开始，让工作自然衔接</h2></div><span class="home-caption">你的工作入口</span></header>
+        {% if home_modules %}
+        <div class="home-guide">
+            {% for module in home_modules %}
+            <a class="home-feature" href="{{ module.url }}" data-home-module="{{ module.permission }}"><span class="home-feature-top"><span>{{ '%02d'|format(loop.index) }}</span>{{ icon(module.icon) }}</span><h3>{{ module.name }}</h3><p>{{ module.description }}</p><span class="home-feature-arrow" aria-hidden="true">{{ icon('arrow-right') }}</span></a>
+            {% endfor %}
+        </div>
+        {% else %}
+        <div class="home-access-note">{{ icon('shield') }}<div><h3>工作空间已就绪</h3><p>当前账号尚未分配业务功能，请联系管理员配置访问权限。</p>{% if current_user.is_admin %}<a href="{{ url_for('admin_console.permissions') }}">管理功能权限{{ icon('arrow-right') }}</a>{% endif %}</div></div>
+        {% endif %}
+    </section>
+    <div class="home-bottom">
+        <section class="home-panel" aria-labelledby="home-feed-title">
+            <header class="home-section-head"><h2 id="home-feed-title">最近动态</h2><div class="home-tabs" role="tablist" aria-label="动态分类"><button class="home-tab" type="button" role="tab" id="home-work-tab" aria-selected="true" aria-controls="home-work-panel" data-home-feed="work">我的工作</button><button class="home-tab" type="button" role="tab" id="home-news-tab" aria-selected="false" aria-controls="home-news-panel" tabindex="-1" data-home-feed="news">产品更新</button></div></header>
+            <div id="home-work-panel" role="tabpanel" aria-labelledby="home-work-tab" tabindex="0">
+                {% for activity in home_activities %}
+                <a class="home-event home-activity" href="{{ activity.url }}"><span class="home-event-icon">{{ icon(activity.icon) }}</span><div><h3>{{ activity.title }}</h3><p>{{ activity.detail }}</p><time datetime="{{ activity.time.isoformat() }}">{{ activity.time.strftime('%Y.%m.%d · %H:%M') }}</time></div><span class="home-event-arrow" aria-hidden="true">{{ icon('arrow-up-right') }}</span></a>
+                {% else %}
+                <div class="home-empty">{{ icon('layers') }}<h3>从下一次发现开始</h3><p>你在已授权功能中的检测、报告与档案操作，会记录在这里。</p>{% if home_modules %}<a href="{{ home_modules[0].url }}">{{ home_modules[0].action }}{{ icon('arrow-right') }}</a>{% endif %}</div>
+                {% endfor %}
+            </div>
+            <div id="home-news-panel" role="tabpanel" aria-labelledby="home-news-tab" tabindex="0" hidden>
+                <article class="home-event"><span class="home-event-icon">{{ icon('home') }}</span><div><h3>工作空间焕新</h3><p>新的首页与检测工作台，让样品、候选结果和工作入口更清晰。</p><span class="home-event-label">界面更新</span></div></article>
+                <article class="home-event"><span class="home-event-icon">{{ icon('shield') }}</span><div><h3>访问控制进一步完善</h3><p>完善账号停用、功能授权与机器令牌的访问检查。</p><span class="home-event-label">权限更新</span></div></article>
+                <article class="home-event"><span class="home-event-icon">{{ icon('package') }}</span><div><h3>客户端交付更清晰</h3><p>安装前核对依赖，完善客户端的离线交付检查。</p><span class="home-event-label">部署更新</span></div></article>
+            </div>
+        </section>
+        <section class="home-panel home-history" aria-labelledby="home-history-title">
+            <header class="home-section-head"><h2 id="home-history-title">持续演进</h2><span class="home-caption">产品历程</span></header>
+            <ol class="home-timeline">
+                <li><span class="home-timeline-dot"></span><div><span class="home-milestone-label">连接工作</span><h3>识别与知识，在同一处衔接</h3><p>培养皿图像、菌种参考与实验档案，构成日常工作的基础。</p></div></li>
+                <li><span class="home-timeline-dot"></span><div><span class="home-milestone-label">完善交付</span><h3>更可靠地访问与部署</h3><p>完善功能权限、账号访问控制与客户端部署检查。</p></div></li>
+                <li><span class="home-timeline-dot"></span><div><span class="home-milestone-label">更新体验</span><h3>让工作空间回到实验节奏</h3><p>以新的首页和专业检测工作台，连接每一次观察与记录。</p></div></li>
+            </ol>
+        </section>
+    </div>
+    <footer class="home-footer"><span>HwishAI · 微生物管理工作空间</span><span>从观察到理解，从发现到记录。</span></footer>
+</main>
 {% endblock %}
+{% block extra_js %}<script src="{{ url_for('static', filename='js/home.js') }}" defer></script>{% endblock %}

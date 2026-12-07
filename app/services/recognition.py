@@ -1,6 +1,9 @@
-"""vendor 专用：菌种识别管线（裁皿 → 切片选块 → 分类聚合 → 整皿覆盖）。
+"""vendor 专用：菌种识别管线（裁皿 → 短边归一化 → 切片选块 → 分类聚合 → 整皿覆盖）。
 
 仅 vendor 模式导入本模块；client 模式不安装 torch/cv2，识别走我方远程 API。
+
+切片选块与训练域对齐逻辑位于 app/services/tile_selection.py（训练/推理共用，
+服务器端训练脚本直接复用同一份实现，保证训练/推理同分布）。
 """
 import os
 
@@ -10,6 +13,14 @@ import numpy as np
 from app.extensions import db
 from app.models import BacdiveRecord, BacdiveStrainMatch, Strain
 from app.services.crop_plate_batch import crop_plate
+from app.services.tile_selection import (
+    SLICE_CANDIDATE_COUNT,
+    SLICE_SIZE,
+    normalize_plate_image,
+    select_plate_tiles,
+    should_slice_image,
+    training_view,
+)
 from app.services.yolo_service import (
     HWISHAI_CLASSIFIER_MODEL,
     classify_images,
@@ -17,17 +28,10 @@ from app.services.yolo_service import (
 )
 
 ENABLE_PLATE_CROP = True  # 仅对大图启用，并要求培养皿检测达到可信阈值
-SLICE_TRIGGER_SHORT_SIDE = 1200
-SLICE_TRIGGER_LONG_SIDE = 1600
-SLICE_SIZE = 448
-SLICE_CANDIDATE_COUNT = 8  # 两阶段选块：仅对内容分最高的少量切片分类，再做概率加权聚合
-SLICE_MIN_STD = 8.0
-SLICE_MIN_EDGE_RATIO = 0.001
-SLICE_MIN_PLATE_COVERAGE = 0.985
-# 选块优先档：菌落数 <= 该值的切片计满分并优先作为展示块（菌少、可读性好）。
-# 改这里即可调整"优先取多少菌以内的图"；全皿没有此类块时自动退回最优块。
-SLICE_PREFERRED_MAX_COLONIES = 15
-TRAINING_VIEW_SIZE = 1200  # 分类器训练图短边；把原始皿还原到该尺度再分类，命中率大幅提升
+# 训练域归一化锚点：切片前把皿图短边统一缩放到 1200
+# （见 tile_selection.NORMALIZE_SHORT_SIDE），消除用户上传分辨率不一
+# （1200x1600 / 3072x4096 / ...）带来的训练/推理分布漂移。
+ENABLE_TRAINING_DOMAIN_NORMALIZE = True
 
 
 def _strain_match_candidates():
@@ -58,241 +62,26 @@ def _read_image_bgr(image_bytes):
     return cv2.imdecode(arr, cv2.IMREAD_COLOR)
 
 
-def _resize_short(img_bgr, size):
-    """短边缩放到指定尺寸，保持宽高比。"""
-    h, w = img_bgr.shape[:2]
-    scale = float(size) / float(min(h, w))
-    return cv2.resize(
-        img_bgr,
-        (int(round(w * scale)), int(round(h * scale))),
-        interpolation=cv2.INTER_AREA,
-    )
-
-
-def _training_view(img_bgr):
-    """还原分类器训练域视图：中心 75% 方窗 + 短边缩放到训练尺寸。
-
-    训练图是 1600x1200 裁剪皿；BioCLIP 压到 224 后模型实际看到的是
-    中心 1200x1200 窗口。原始皿直接分类时菌落尺度与训练域偏差 2~3 倍，
-    是原始皿识别率低的主因。实测（uploads 132 张）：6% -> 33% Top1。
-    """
-    h, w = img_bgr.shape[:2]
-    q = int(min(h, w) * 0.75)
-    x1 = (w - q) // 2
-    y1 = (h - q) // 2
-    return _resize_short(img_bgr[y1:y1 + q, x1:x1 + q], TRAINING_VIEW_SIZE)
-
-
-def _tile_positions(length, tile_size, stride):
-    if length <= tile_size:
-        return [0]
-    positions = list(range(0, length - tile_size + 1, stride))
-    last_position = length - tile_size
-    if positions[-1] != last_position:
-        positions.append(last_position)
-    return positions
-
-
-def _should_slice_image(width, height):
-    short_side, long_side = sorted((int(width), int(height)))
-    return (
-        short_side > SLICE_TRIGGER_SHORT_SIDE
-        and long_side > SLICE_TRIGGER_LONG_SIDE
-    )
-
-
-def _plate_coverage_mask(x, y, tile_size, plate_geometry):
-    if not plate_geometry:
-        return None, 1.0
-    yy, xx = np.ogrid[y:y + tile_size, x:x + tile_size]
-    radius = float(plate_geometry["radius"]) * 0.94
-    mask = (
-        (xx - float(plate_geometry["cx"])) ** 2
-        + (yy - float(plate_geometry["cy"])) ** 2
-        <= radius ** 2
-    )
-    return mask, float(mask.mean())
-
-
-def _tile_content_score(tile, plate_mask=None):
-    gray = cv2.cvtColor(tile, cv2.COLOR_BGR2GRAY)
-    gray_std = float(gray.std())
-    edges = cv2.Canny(gray, 50, 150)
-    edge_ratio = float((edges > 0).mean())
-    if gray_std < SLICE_MIN_STD or edge_ratio < SLICE_MIN_EDGE_RATIO:
-        return None
-
-    top_hat_kernel = cv2.getStructuringElement(
-        cv2.MORPH_ELLIPSE,
-        (31, 31),
-    )
-    top_hat = cv2.morphologyEx(gray, cv2.MORPH_TOPHAT, top_hat_kernel)
-    bright_detail = top_hat > 10
-    if plate_mask is not None:
-        bright_detail &= plate_mask
-    bright_detail = cv2.morphologyEx(
-        bright_detail.astype(np.uint8),
-        cv2.MORPH_OPEN,
-        np.ones((3, 3), dtype=np.uint8),
-    )
-
-    component_count, _, stats, centroids = cv2.connectedComponentsWithStats(
-        bright_detail,
-        8,
-    )
-    colonies = []
-    confluent_area = 0
-    for index in range(1, component_count):
-        area = int(stats[index, cv2.CC_STAT_AREA])
-        width = int(stats[index, cv2.CC_STAT_WIDTH])
-        height = int(stats[index, cv2.CC_STAT_HEIGHT])
-        if area > 1200:
-            confluent_area += area
-        aspect_ratio = width / max(height, 1)
-        fill_ratio = area / max(width * height, 1)
-        if (
-            8 <= area <= 1200
-            and 0.45 <= aspect_ratio <= 2.20
-            and fill_ratio >= 0.22
-        ):
-            colonies.append((area, centroids[index]))
-
-    colony_count = len(colonies)
-    if colony_count == 0:
-        return None
-
-    areas = np.asarray([item[0] for item in colonies], dtype=np.float32)
-    centers = np.asarray([item[1] for item in colonies], dtype=np.float32)
-    if colony_count >= 2:
-        distances = np.linalg.norm(
-            centers[:, None, :] - centers[None, :, :],
-            axis=2,
-        )
-        np.fill_diagonal(distances, np.inf)
-        nearest_distances = distances.min(axis=1)
-        median_separation = float(np.median(nearest_distances))
-        close_fraction = float((nearest_distances < 22).mean())
-    else:
-        median_separation = 0.0
-        close_fraction = 0.0
-
-    linearity = 1.0
-    if colony_count >= 3:
-        eigenvalues = np.linalg.eigvalsh(np.cov(centers.T))
-        linearity = float(eigenvalues[-1] / max(eigenvalues[0], 1e-6))
-
-    # 菌落数量：不超过优先档上限记满分（菌少优先），超过后平滑衰减
-    count_score = float(
-        np.exp(-max(0.0, colony_count - SLICE_PREFERRED_MAX_COLONIES) / 6.0)
-    )
-
-    # 分布均匀性：最近邻距离变异系数 + 4x4 网格菌落计数变异系数
-    if colony_count >= 3 and median_separation > 0:
-        nearest_cv = float(
-            np.std(nearest_distances) / max(np.mean(nearest_distances), 1e-6)
-        )
-        nn_score = float(np.clip(1.0 - (nearest_cv - 0.35) / 0.65, 0.0, 1.0))
-    else:
-        nn_score = 1.0
-
-    grid_score = 1.0
-    if colony_count >= 4:
-        tile_height, tile_width = gray.shape[:2]
-        grid_cols = np.clip(
-            (centers[:, 0] / (tile_width / 4.0)).astype(np.int32),
-            0,
-            3,
-        )
-        grid_rows = np.clip(
-            (centers[:, 1] / (tile_height / 4.0)).astype(np.int32),
-            0,
-            3,
-        )
-        grid_counts = np.zeros(16, dtype=np.float32)
-        np.add.at(grid_counts, grid_rows * 4 + grid_cols, 1.0)
-        grid_mean = colony_count / 16.0
-        grid_std = float(
-            np.sqrt(max(np.mean(grid_counts ** 2) - grid_mean ** 2, 0.0))
-        )
-        grid_cv = grid_std / max(grid_mean, 1e-6)
-        grid_score = float(np.clip(1.0 - (grid_cv - 1.0) / 1.6, 0.0, 1.0))
-    uniformity_score = 0.5 * nn_score + 0.5 * grid_score
-
-    separation_score = float(
-        np.clip((median_separation - 18) / 35, 0.0, 1.0)
-    )
-    shape_score = 1.0 - float((areas > 300).mean())
-    isolation_score = 1.0 - close_fraction
-    contrast_score = min(gray_std / 25.0, 1.0)
-    linearity_penalty = float(np.clip((linearity - 2) / 6, 0.0, 1.0))
-    confluent_penalty = min(
-        (confluent_area / float(gray.size)) / 0.10,
-        1.0,
-    )
-    score = (
-        0.30 * count_score
-        + 0.20 * uniformity_score
-        + 0.15 * separation_score
-        + 0.15 * isolation_score
-        + 0.10 * shape_score
-        + 0.10 * contrast_score
-        - 0.20 * linearity_penalty
-        - 0.20 * confluent_penalty
-    )
-    return max(0.0, float(score)), colony_count
-
-
 def _select_detection_image(
     image,
     image_path,
     plate_geometry=None,
     force_slice=False,
 ):
-    height, width = image.shape[:2]
-    selection = {
-        "applied": False,
-        "original_size": [int(width), int(height)],
-        "tile_size": None,
-        "total_tiles": 0,
-        "sampled_tiles": 1,
-        "selected_tile": None,
-        "confidence": None,
-    }
-    if not force_slice and not _should_slice_image(width, height):
-        return image, image_path, None, selection
+    """切片候选选择 + 分类 + 聚合（线上推理专用）。
 
-    stride = int(SLICE_SIZE * 0.8)
-    x_positions = _tile_positions(width, SLICE_SIZE, stride)
-    y_positions = _tile_positions(height, SLICE_SIZE, stride)
-    ranked_tiles = []
-    for row, y in enumerate(y_positions):
-        for column, x in enumerate(x_positions):
-            tile = image[y:y + SLICE_SIZE, x:x + SLICE_SIZE]
-            plate_mask, plate_coverage = _plate_coverage_mask(
-                x,
-                y,
-                SLICE_SIZE,
-                plate_geometry,
-            )
-            if plate_coverage < SLICE_MIN_PLATE_COVERAGE:
-                continue
-            scored = _tile_content_score(tile, plate_mask)
-            if scored is None:
-                continue
-            content_score, colony_count = scored
-            ranked_tiles.append({
-                "image": tile,
-                "content_score": content_score,
-                "colony_count": colony_count,
-                "plate_coverage": plate_coverage,
-                "name": f"tile_r{row + 1:02d}_c{column + 1:02d}",
-            })
+    候选窗口选择（纯 CV 评分）在共享模块 tile_selection.select_plate_tiles 中，
+    训练端数据集构建与线上推理共用同一份选块实现。
+    """
+    detection_image, candidates, selection = select_plate_tiles(
+        image,
+        plate_geometry=plate_geometry,
+        force_slice=force_slice,
+        candidate_count=SLICE_CANDIDATE_COUNT,
+    )
+    if not candidates:
+        return detection_image, image_path, None, selection
 
-    if not ranked_tiles:
-        return image, image_path, None, selection
-
-    ranked_tiles.sort(key=lambda item: item["content_score"], reverse=True)
-    candidates = ranked_tiles[:SLICE_CANDIDATE_COUNT]
     # 训练数据是 448x448 切片（HwishAI 预处理统一压成 224x224），
     # 所以切片直接按原尺寸分类即可，无需放大，否则偏离训练分布
     classifications = classify_images([item["image"] for item in candidates])
@@ -331,15 +120,9 @@ def _select_detection_image(
         index for index, weight in enumerate(aggregate_weights) if weight > 0
     ]
     if valid_indices:
-        # 优先取菌落数不超过优先档上限的稀疏块（菌图可读性好、便于人工复核），
-        # 稀疏块不存在时退回内容分最高的块
-        sparse_indices = [
-            index for index in valid_indices
-            if (candidates[index].get("colony_count") or 999)
-            <= SLICE_PREFERRED_MAX_COLONIES
-        ]
+        # 内容分已经包含独立菌落比例、粘连、间距和清晰度，直接选最高分展示。
         best_index = max(
-            sparse_indices or valid_indices,
+            valid_indices,
             key=lambda index: aggregate_weights[index],
         )
     else:
@@ -356,13 +139,13 @@ def _select_detection_image(
         + 0.25 * float(best_classification.get("confidence", 0.0))
     )
     selection.update({
-        "applied": True,
-        "tile_size": [SLICE_SIZE, SLICE_SIZE],
-        "total_tiles": len(x_positions) * len(y_positions),
-        "eligible_tiles": len(ranked_tiles),
-        "sampled_tiles": len(candidates),
         "selected_tile": best_tile["name"],
         "selected_colony_count": best_tile.get("colony_count"),
+        "selected_merged_component_count": best_tile.get("merged_component_count"),
+        "selected_foreground_ratio": round(best_tile.get("foreground_ratio", 0.0), 6),
+        "selected_merged_fraction": round(best_tile.get("merged_fraction", 0.0), 6),
+        "selected_boundary_fraction": round(best_tile.get("boundary_fraction", 0.0), 6),
+        "selected_separation_score": round(best_tile.get("separation_score", 0.0), 6),
         "candidate_colony_counts": [
             item.get("colony_count") for item in candidates
         ],
@@ -402,7 +185,7 @@ def run_recognition(image_bytes, filename, upload_dir, result_dir, url_builder=N
     }
     detection_image = q_raw
     plate_geometry = None
-    is_large_image = _should_slice_image(q_raw.shape[1], q_raw.shape[0])
+    is_large_image = should_slice_image(q_raw.shape[1], q_raw.shape[0])
     if ENABLE_PLATE_CROP and is_large_image:
         try:
             cropped_image, crop_detection = crop_plate(q_raw)
@@ -443,6 +226,29 @@ def run_recognition(image_bytes, filename, upload_dir, result_dir, url_builder=N
         except (ValueError, cv2.error) as exc:
             plate_crop["reason"] = str(exc)
 
+    # ---- 训练域归一化锚点：切片前把短边统一缩放到 1200 ----
+    # 用户上传分辨率不定（1200x1600 / 3072x4096 / ...），直接按固定 448 像素
+    # 窗口切片会因分辨率不同而取到不同的皿面物理范围，导致训练/推理漂移。
+    # 这里与训练端共用 tile_selection.normalize_plate_image，取景范围恒定。
+    normalize_applied = bool(ENABLE_TRAINING_DOMAIN_NORMALIZE and is_large_image)
+    normalize_scale_value = 1.0
+    if normalize_applied:
+        detection_image, normalize_scale_value = normalize_plate_image(detection_image)
+        if plate_geometry:
+            plate_geometry = {
+                "cx": plate_geometry["cx"] * normalize_scale_value,
+                "cy": plate_geometry["cy"] * normalize_scale_value,
+                "radius": plate_geometry["radius"] * normalize_scale_value,
+            }
+    plate_crop.update({
+        "normalize_applied": normalize_applied,
+        "normalize_scale": round(normalize_scale_value, 6),
+        "normalized_size": [
+            int(detection_image.shape[1]),
+            int(detection_image.shape[0]),
+        ],
+    })
+
     whole_plate_image = detection_image
     detection_image, _, selected_classification, image_selection = (
         _select_detection_image(
@@ -454,7 +260,9 @@ def run_recognition(image_bytes, filename, upload_dir, result_dir, url_builder=N
     )
     classification = selected_classification
     if classification is None:
-        classifications = classify_images([detection_image])
+        # 非切片路径（小图/特写）或切片无候选块：统一还原训练域视图后整图分类，
+        # 与训练端整皿视图/特写样本（tile_selection.training_view）同分布。
+        classifications = classify_images([training_view(detection_image)])
         classification = classifications[0] if classifications else None
     if not classification or not classification.get("top3"):
         return {"ok": False, "message": "HwishAI未返回菌种候选"}
@@ -464,7 +272,7 @@ def run_recognition(image_bytes, filename, upload_dir, result_dir, url_builder=N
     whole_plate_classification = None
     if is_large_image:
         try:
-            plate_view = _training_view(whole_plate_image)
+            plate_view = training_view(whole_plate_image)
             wp_results = classify_images([plate_view])
             whole_plate_classification = wp_results[0] if wp_results else None
         except Exception:

@@ -1,5 +1,5 @@
 {% extends "layout.html" %}
-{% block title %}微生物知识库{% endblock %}
+{% block title %}菌种知识库{% endblock %}
 
 {% block extra_css %}
 <link rel="stylesheet" href="{{ url_for('static', filename='css/strain_showcase.css') }}">
@@ -9,25 +9,31 @@
 <main class="knowledge-page">
     <header class="knowledge-header">
         <div>
-            <p class="eyebrow">BacDive + 本地环境菌数据库</p>
-            <h1>微生物知识库</h1>
-            <p class="header-copy">以 BacDive 公开菌株数据为主体，本地环境菌资料用于补充图像、培养、16S 与采样来源。</p>
+            <p class="eyebrow">本地录入 · 菌种资料</p>
+            <h1>菌种知识库</h1>
+            <p class="header-copy">收录本地录入的菌种资料，供日常查询与参考。</p>
         </div>
         <div class="stat-strip" aria-label="知识库统计">
+            {% if filters.environment_only %}
+            <div><strong>{{ "{:,}".format(stats.private.total) }}</strong><span>私有资料总数</span></div>
+            <div><strong>{{ "{:,}".format(stats.private.strain_count) }}</strong><span>既有菌株记录</span></div>
+            <div><strong>{{ "{:,}".format(stats.private.batch_count) }}</strong><span>研究批次</span></div>
+            {% else %}
             <div><strong>{{ "{:,}".format(stats.records) }}</strong><span>BacDive 记录</span></div>
             <div><strong>{{ "{:,}".format(stats.type_strains) }}</strong><span>模式菌株</span></div>
-            <div><strong>{{ "{:,}".format(stats.environment_records) }}</strong><span>本地增强记录</span></div>
+            <div><strong>{{ "{:,}".format(stats.private.total) }}</strong><span>我的私有库</span></div>
+            {% endif %}
         </div>
     </header>
 
     <form method="get" class="filter-bar">
         <label class="search-field">
             <span>综合检索</span>
-            <input type="search" name="q" value="{{ filters.q }}" placeholder="中文名、学名、DSM 编号、BacDive ID、关键词">
+            <input type="search" name="q" maxlength="{{ knowledge_query_max_length }}" value="{{ filters.q }}" placeholder="{{ '中文名、学名、HS / HSM 编号' if filters.environment_only else '中文名、学名、HSM 编号、DSM 编号、BacDive ID' }}">
         </label>
         <label>
             <span>域</span>
-            <select name="domain">
+            <select name="domain" {% if filters.environment_only %}disabled{% endif %}>
                 <option value="">全部</option>
                 <option value="Bacteria" {% if filters.domain == 'Bacteria' %}selected{% endif %}>Bacteria</option>
                 <option value="Archaea" {% if filters.domain == 'Archaea' %}selected{% endif %}>Archaea</option>
@@ -35,7 +41,7 @@
         </label>
         <label>
             <span>模式菌株</span>
-            <select name="type_strain">
+            <select name="type_strain" {% if filters.environment_only %}disabled{% endif %}>
                 <option value="">全部</option>
                 <option value="yes" {% if filters.type_strain == 'yes' %}selected{% endif %}>是</option>
                 <option value="no" {% if filters.type_strain == 'no' %}selected{% endif %}>否</option>
@@ -43,25 +49,36 @@
         </label>
         <label>
             <span>属</span>
-            <input type="text" name="genus" value="{{ filters.genus }}" placeholder="例如 Bacillus">
+            <input type="text" name="genus" maxlength="{{ knowledge_query_max_length }}" value="{{ filters.genus }}" placeholder="例如 Bacillus">
         </label>
         <label class="check-field">
             <input type="checkbox" name="environment_only" value="1" {% if filters.environment_only %}checked{% endif %}>
-            <span>仅看本地增强</span>
+            <span>仅看我的私有库</span>
         </label>
+        {% if filters.environment_only %}<input type="hidden" name="private_kind" value="{{ filters.private_kind }}">{% endif %}
         <button type="submit" class="primary-action">检索</button>
         <a class="reset-action" href="{{ url_for('strain_showcase.index') }}">重置</a>
     </form>
 
+    {% if filters.environment_only %}
+    <nav class="private-filter-links" aria-label="私有资料分类">
+        {% for kind, label, count in [('all', '全部', stats.private.total), ('strain', '既有记录', stats.private.strain_count), ('batch', '研究批次', stats.private.batch_count)] %}
+        <a href="{{ url_for('strain_showcase.index', environment_only='1', private_kind=kind, q=filters.q, genus=filters.genus) }}" {% if filters.private_kind == kind %}class="active" aria-current="page"{% endif %}>{{ label }} <span>{{ count }}</span></a>
+        {% endfor %}
+    </nav>
+    <p class="private-count-note">按私有记录编号计数，同种不同批次分别保留。域与模式菌株筛选用于公开库。</p>
+    {% endif %}
+
     <div class="result-heading">
         <div>
-            <h2>菌株记录</h2>
-            <span>筛选结果 {{ "{:,}".format(pagination.total) }} 条</span>
+            <h2>{{ '我的私有资料' if filters.environment_only else '菌株记录' }}</h2>
+            <span>筛选结果 {{ "{:,}".format(pagination.total + local_total) }} 条</span>
         </div>
         <span>第 {{ pagination.page }} / {{ total_pages }} 页</span>
     </div>
 
     <section class="record-grid" aria-label="菌株记录列表">
+        {% include 'strain_showcase/local_record_cards.html' %}
         {% for record in records %}
         {% set local = environment_by_record.get(record.id) %}
         <article class="record-card">
@@ -69,7 +86,7 @@
                 <span class="domain-badge">{{ record.domain_name or '未分类' }}</span>
                 <div class="record-flags">
                     {% if (record.type_strain or '')|lower == 'yes' %}<span class="type-badge">模式菌株</span>{% endif %}
-                    {% if local %}<span class="local-badge">本地环境库</span>{% endif %}
+                    {% if local or batch_counts_by_species.get(record.species_name) %}<span class="local-badge">本地环境库</span>{% endif %}
                 </div>
             </div>
             <div class="record-title">
@@ -89,10 +106,11 @@
                 <small>{{ local.category or '环境菌资料' }}</small>
             </div>
             {% endif %}
-            <a class="detail-link" href="{{ url_for('strain_showcase.detail', record_id=record.id) }}">查看完整资料 <span aria-hidden="true">→</span></a>
+            {% if batch_counts_by_species.get(record.species_name) %}<p class="local-summary">{{ batch_counts_by_species[record.species_name] }} 个私有培养批次</p>{% endif %}
+            <a class="detail-link" href="{{ url_for('strain_showcase.detail', record_id=record.id, view='research' if filters.q.upper().startswith('HSM') else none) }}">查看完整资料 <span aria-hidden="true">→</span></a>
         </article>
         {% endfor %}
-        {% if not records %}
+        {% if not records and not local_records %}
         <div class="empty-state">
             <h3>没有匹配记录</h3>
             <p>尝试缩短关键词或清除部分筛选条件。</p>
@@ -102,7 +120,7 @@
 
     {% if pagination.pages > 1 %}
     <nav class="pagination" aria-label="分页">
-        {% set common = {'q': filters.q, 'domain': filters.domain, 'type_strain': filters.type_strain, 'genus': filters.genus, 'environment_only': '1' if filters.environment_only else ''} %}
+        {% set common = {'q': filters.q, 'domain': filters.domain, 'type_strain': filters.type_strain, 'genus': filters.genus, 'environment_only': '1' if filters.environment_only else '', 'private_kind': filters.private_kind} %}
         {% if pagination.has_prev %}
         <a href="{{ url_for('strain_showcase.index', page=pagination.prev_num, **common) }}">上一页</a>
         {% endif %}

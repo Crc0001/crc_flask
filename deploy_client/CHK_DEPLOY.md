@@ -17,12 +17,13 @@
 - [ ] 确认已装 MySQL 8，记住 root 密码；确认 8856 端口未被占用
 - [ ] 运行 `01_install_python.bat`（静默装 Python 到 `C:\HwishAI\Python312`）
 - [ ] 运行 `02_create_venv.bat`（建 venv + 离线装依赖，全程不联网）
-- [ ] 把包内代码拷到 `C:\HwishAI\`：`app\`、`run_client.py`、`requirements-client.txt`、`init_empty_db.sql`、`03_init_mysql.py`、`04_configure.py`
+- [ ] 把包内代码拷到 `C:\HwishAI\`：`app\`、`run_client.py`、`requirements-client.txt`、`init_empty_db.sql`、`03_init_mysql.py`、`04_configure.py`、`mysql_credentials.py`、`backup_db.py`
 - [ ] 运行 `python 03_init_mysql.py`（建空库 `crc_ai` + 应用账号 + 空表结构，**零数据**）
 - [ ] 运行 `python 04_configure.py`（填我方 API 地址、机器令牌、数据库密码、客户管理员账号密码）
 - [ ] 运行 `05_install_service.bat`（NSSM 注册服务 + 开机自启 + 崩溃重启 + 防火墙 8856 + 桌面快捷方式）
 - [ ] 运行 `06_install_backup_task.bat`（注册每日 02:30 数据库自动备份，并立即执行一次验证）
 - [ ] 检查 `C:\HwishAI\backups\` 出现 .sql 备份文件且 >0 KB；任务计划程序里能看到 `HwishAIDbBackup`
+- [ ] 当前备份覆盖本工具包的业务表结构与数据；如另行增加触发器或存储过程，需单独制定相应备份权限与策略
 - [ ] 浏览器打开 `http://127.0.0.1:8856/` 确认登录页出现
 
 ## 三、账号（现场与客户一起）
@@ -39,7 +40,7 @@
 - [ ] 重启客户机器 → 服务自动启动，双击桌面快捷方式能直接打开系统（无需任何手动启动）
 - [ ] 登录 / 退出 / 改密 / 失败锁定 正常
 - [ ] 功能1 菌种检测：上传图片 → 返回 Top3（走我方 API）→ 结果图显示 → 保存报告 → 导出 PDF
-- [ ] 功能2 菌种数据库：保存的报告出现在列表，可编辑/删除
+- [ ] 功能2 菌种数据库：保存的报告出现在列表，可打开检测资料查看原图、TOF 文件和匹配结果、16S 序列和比对结果（如本次有上传或比对），可编辑/删除
 - [ ] 功能3 趋势分析：有数据后图表正常
 - [ ] 功能4 知识库：搜索/详情正常（走我方 API）
 - [ ] 远程调用：客户系统用账号 Token 调 `/api/v1/recognize`、`/api/v1/knowledge/search` 正常，错误 Token 返回 401
@@ -54,7 +55,7 @@
   保留 30 天，执行记录 `backup.log`。恢复：`mysql -u<用户> -p crc_ai < crc_ai_日期.sql`
 - 停/卸载：包内 `service_stop.bat`、`service_uninstall.bat`；或 `services.msc` 里操作
 - 改配置：`C:\HwishAI\instance\config.py` 改完重启服务生效
-- 升级：停服务 → 替换 `C:\HwishAI\app\` 与 `run_client.py` → 起服务
+- 已安装版本升级：备份当前数据库后停服务。用数据库管理员账号在现有业务库（默认 `crc_ai`）执行包内 `migrations\001_sample_report_evidence.sql`，再替换 `C:\HwishAI\app\` 与 `run_client.py` 并启动服务。该脚本仅新增检测资料表，可以重复执行；已有报告中未保存的原始资料不会自动补齐。
 
 ## 六、已知注意点
 

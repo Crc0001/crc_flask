@@ -1,6 +1,6 @@
-from flask import Blueprint, render_template, request, redirect, url_for, jsonify, send_file
+from flask import Blueprint, abort, render_template, request, redirect, url_for, jsonify, send_file
 from flask_login import current_user
-from app.models.sample import Sample
+from app.models.sample import Sample, SampleReportEvidence, report_evidence_table_exists
 from app.models.user import audit
 from app.extensions import db
 from datetime import datetime
@@ -96,7 +96,40 @@ def index():
     )
 
 
-# 新增：获取质谱图的接口
+@strain_db_bp.get('/evidence/<int:sample_id>')
+def evidence(sample_id):
+    sample = db.get_or_404(Sample, sample_id)
+    archive_available = report_evidence_table_exists()
+    archive = db.session.get(SampleReportEvidence, sample.id) if archive_available else None
+    return render_template(
+        'strain_db/evidence.html', sample=sample, archive=archive, archive_available=archive_available,
+    )
+
+
+@strain_db_bp.get('/evidence/<int:sample_id>/<file_type>')
+def evidence_file(sample_id, file_type):
+    if file_type not in ('image', 'tof') or not report_evidence_table_exists():
+        abort(404)
+    archive = db.get_or_404(SampleReportEvidence, sample_id)
+    if file_type == 'image':
+        contents, filename = archive.image_data, archive.image_name
+        mimetype = archive.image_mimetype
+        attachment = False
+    else:
+        contents, filename = archive.tof_data, archive.tof_name
+        # TXT may contain arbitrary bytes. Serve it as a download.
+        mimetype = 'application/octet-stream'
+        attachment = True
+    if not contents or not filename:
+        abort(404)
+    response = send_file(
+        BytesIO(contents), mimetype=mimetype, download_name=filename, as_attachment=attachment,
+    )
+    response.cache_control.no_store = True
+    return response
+
+
+# 获取质谱图的接口
 @strain_db_bp.route("/mass_spectrum/<int:sample_id>")
 def get_mass_spectrum(sample_id):
     """获取质谱图"""
@@ -167,8 +200,12 @@ def edit(sample_id):
 def delete(sample_id):
     sample = Sample.query.get_or_404(sample_id)
     sample_code = sample.sample_code or "-"
-    db.session.delete(sample)
     try:
+        # SQLite installations may run with foreign keys disabled.
+        if db.engine.dialect.name == 'sqlite' and report_evidence_table_exists():
+            if sample.report_evidence is not None:
+                db.session.delete(sample.report_evidence)
+        db.session.delete(sample)
         db.session.commit()
     except Exception:
         db.session.rollback()

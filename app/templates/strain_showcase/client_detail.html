@@ -1,5 +1,6 @@
 {% extends "layout.html" %}
 {% block title %}菌种知识库详情{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{{ url_for('static', filename='css/strain_showcase.css') }}">{% endblock %}
 
 {% block content %}
 <div class="kb-detail-page">
@@ -16,6 +17,24 @@
         </div>
     </div>
 
+    {% if record.culture_batches or record.environment_strains %}
+    {% set research_selected = request.args.get('view') == 'research' or ((force_research or request.args.get('batch')) and request.args.get('view') != 'legacy') %}
+    <section class="kb-section environment-band" id="local-evidence" data-batch-switch data-record-key="{{ record.record_id or record.strain_designation }}" data-force-batch-tab="{{ 'research' if research_selected else ('legacy' if request.args.get('view') == 'legacy' else '') }}">
+        <h4>环境菌增强资料</h4><p>本地各批培养记录与 BacDive 公开资料结合展示，实验结果属于对应批次。</p>
+        {% if record.culture_batches and record.environment_strains %}
+        <div class="batch-switch" role="tablist" aria-label="私有批次资料">
+            <button type="button" role="tab" id="legacy-batch-tab" data-batch-tab="legacy" aria-controls="legacy-batch-panel" aria-selected="{{ 'false' if research_selected else 'true' }}" tabindex="{{ '-1' if research_selected else '0' }}">既有批次 <span>{{ record.environment_strains|length }}</span></button>
+            <button type="button" role="tab" id="research-batch-tab" data-batch-tab="research" aria-controls="research-batch-panel" aria-selected="{{ 'true' if research_selected else 'false' }}" tabindex="{{ '0' if research_selected else '-1' }}">研究批次 <span>{{ record.culture_batches|length }}</span></button>
+        </div>
+        {% endif %}
+        {% if record.culture_batches %}<div id="research-batch-panel" data-batch-panel="research" role="tabpanel" {% if record.environment_strains %}aria-labelledby="research-batch-tab"{% endif %} {% if record.environment_strains and not research_selected %}hidden{% endif %}>
+            {% set culture_batches = record.culture_batches %}{% include 'strain_showcase/culture_evidence.html' %}
+        </div>{% endif %}
+        {% if record.environment_strains %}<div id="legacy-batch-panel" data-batch-panel="legacy" role="tabpanel" {% if record.culture_batches %}aria-labelledby="legacy-batch-tab"{% endif %} {% if record.culture_batches and research_selected %}hidden{% endif %}>
+            {% for strain in record.environment_strains %}<p><a href="{{ strain.detail_url }}">{{ strain.source_code }} {{ strain.name }}</a></p>{% endfor %}
+        </div>{% endif %}
+    </section>
+    {% endif %}
     {% if record.taxonomy %}
     <div class="kb-section">
         <h4>分类学地位</h4>
@@ -99,3 +118,4 @@
     .kb-tax-table th, .kb-tax-table td { border-bottom: 1px solid #f0f0f0; padding: 8px 6px; vertical-align: top; }
 </style>
 {% endblock %}
+{% block extra_js %}<script src="{{ url_for('static', filename='js/strain_showcase.js') }}"></script>{% endblock %}

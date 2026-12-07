@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""客户库每日自动备份：mysqldump -> C:\HwishAI\backups\，默认保留 30 天。
+r"""客户库每日自动备份：mysqldump -> C:\HwishAI\backups\，默认保留 30 天。
 
 由 Windows 计划任务调用（06_install_backup_task.bat 注册，每日 02:30，pythonw 静默运行）。
 手动运行：venv\Scripts\python.exe backup_db.py
@@ -10,8 +10,18 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from urllib.parse import unquote, urlparse
+
+try:
+    from deploy_client.mysql_credentials import _option_value, _restrict_defaults_file
+except ModuleNotFoundError:
+    from mysql_credentials import _option_value, _restrict_defaults_file
+
+# This entrypoint belongs to the client package, including when a scheduled task
+# starts it without the environment configured by run_client.py.
+os.environ["HWISHAI_APP_ROLE"] = "client"
 
 # 定位 app 包：客户机安装在 C:\HwishAI；开发仓库里本脚本位于 deploy_client/
 _SCRIPT_DIR = Path(__file__).resolve().parent
@@ -71,8 +81,8 @@ def main():
         return 1
     try:
         host, user, password, database = parse_db_uri()
-    except Exception as exc:
-        log(f"[FAIL] 读取数据库配置失败: {exc}")
+    except Exception:
+        log("[FAIL] 读取数据库配置失败")
         return 1
 
     database = os.environ.get("HWISHAI_BACKUP_DB") or database
@@ -84,20 +94,30 @@ def main():
     # 凭据经临时 defaults 文件传递（用完即删），避免 MYSQL_PWD 环境变量暴露
     cnf_path = None
     try:
-        cnf_path = BACKUP_DIR / f".my_{ts}.cnf"
-        with open(cnf_path, "w", encoding="utf-8") as cnf_file:
-            cnf_file.write("[client]\n")
-            cnf_file.write(f"user={user}\n")
-            cnf_file.write(f"password={password}\n")
-        os.chmod(cnf_path, 0o600)
+        descriptor, name = tempfile.mkstemp(prefix=".my_", suffix=".cnf", dir=BACKUP_DIR)
+        cnf_path = Path(name)
+        os.close(descriptor)
+        _restrict_defaults_file(cnf_path)
+        cnf_path.write_text(
+            "[client]\nuser=" + _option_value(user) + "\npassword=" + _option_value(password) + "\n",
+            encoding="utf-8",
+        )
+        env = dict(os.environ)
+        env.pop("MYSQL_PWD", None)
         with open(out_path, "wb") as out_file:
+            # Client schema contains tables only. Routines/triggers would
+            # require additional grants beyond the runtime account's budget.
             proc = subprocess.run(
                 [mysqldump, f"--defaults-extra-file={cnf_path}",
-                 "--single-transaction", "--routines", "--triggers",
+                 "--single-transaction", "--no-tablespaces", "--skip-triggers",
                  "--default-character-set=utf8mb4", f"-h{host}", database],
                 stdout=out_file,
-                stderr=subprocess.PIPE,
+                stderr=subprocess.PIPE, env=env,
             )
+    except Exception:
+        out_path.unlink(missing_ok=True)
+        log("[FAIL] 创建私有凭据文件或执行 mysqldump 失败")
+        return 1
     finally:
         if cnf_path:
             try:
@@ -106,7 +126,7 @@ def main():
                 pass
     if proc.returncode != 0:
         out_path.unlink(missing_ok=True)
-        log(f"[FAIL] mysqldump 失败: {proc.stderr.decode('utf-8', errors='replace')[:200]}")
+        log(f"[FAIL] mysqldump 失败，退出码: {proc.returncode}")
         return 1
 
     size_kb = out_path.stat().st_size / 1024

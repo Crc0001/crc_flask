@@ -8,7 +8,7 @@ import getpass
 import secrets
 import sys
 from pathlib import Path
-from urllib.parse import quote_plus
+from urllib.parse import quote
 
 INSTALL_ROOT = Path(r"C:\HwishAI")
 INSTANCE_DIR = INSTALL_ROOT / "instance"
@@ -60,24 +60,28 @@ def main():
         sys.exit(1)
 
     secret_key = secrets.token_hex(32)
+    database_uri = (
+        f"mysql+pymysql://{quote(db_user, safe='')}:{quote(db_password, safe='')}"
+        "@localhost/crc_ai"
+    )
 
     INSTANCE_DIR.mkdir(parents=True, exist_ok=True)
     content = f'''# -*- coding: utf-8 -*-
 # 本文件由部署配置向导生成（04_configure.py），请勿手工随意修改。
-SECRET_KEY = "{secret_key}"
+SECRET_KEY = {secret_key!r}
 
 # 我方模型/知识库服务
-HWISHAI_API_BASE_URL = "{api_base.rstrip('/')}"
-HWISHAI_API_TOKEN = "{machine_token}"
+HWISHAI_API_BASE_URL = {api_base.rstrip('/')!r}
+HWISHAI_API_TOKEN = {machine_token!r}
 
 # 本地业务库（全新空库）
-SQLALCHEMY_DATABASE_URI = "mysql+pymysql://{db_user}:{quote_plus(db_password)}@localhost/crc_ai"
+SQLALCHEMY_DATABASE_URI = {database_uri!r}
 
 # 首次启动自动创建的账号
 BOOTSTRAP_SUPERADMIN_USERNAME = "hwishai"
-BOOTSTRAP_SUPERADMIN_PASSWORD = "{super_password}"
-BOOTSTRAP_ADMIN_USERNAME = "{admin_username}"
-BOOTSTRAP_ADMIN_PASSWORD = "{admin_password}"
+BOOTSTRAP_SUPERADMIN_PASSWORD = {super_password!r}
+BOOTSTRAP_ADMIN_USERNAME = {admin_username!r}
+BOOTSTRAP_ADMIN_PASSWORD = {admin_password!r}
 '''
     (INSTANCE_DIR / "config.py").write_text(content, encoding="utf-8")
     print("")

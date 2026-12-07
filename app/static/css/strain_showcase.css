@@ -979,42 +979,6 @@
 }
 
 @media (max-width: 820px) {
-    body {
-        display: block !important;
-        height: auto !important;
-        min-height: 100vh;
-    }
-
-    .sidebar {
-        width: 100% !important;
-        padding: 10px 0 0 !important;
-    }
-
-    .sidebar h2 {
-        margin: 0 14px 8px !important;
-        font-size: 17px;
-        text-align: left !important;
-    }
-
-    .sidebar .menu {
-        display: flex;
-        overflow-x: auto;
-        scrollbar-width: none;
-    }
-
-    .sidebar .menu a {
-        flex: 0 0 auto;
-        padding: 10px 14px !important;
-        font-size: 13px;
-        white-space: nowrap;
-    }
-
-    .content {
-        min-height: calc(100vh - 88px);
-        padding: 12px !important;
-        overflow: visible !important;
-    }
-
     .knowledge-page {
         padding: 4px 0 30px;
     }
@@ -1146,3 +1110,59 @@
         gap: 3px;
     }
 }
+.private-results { width: 100%; border-collapse: collapse; margin-top: 12px; }
+.private-results th, .private-results td { padding: 10px 8px; border-bottom: 1px solid var(--kb-border); text-align: left; vertical-align: top; font-size: 13px; }
+.private-results small { display: block; color: var(--kb-muted); margin-top: 6px; font-weight: normal; }
+.observation-text { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 1.85; }
+.culture-record { scroll-margin-top: 20px; }
+.private-filter-links { display: flex; flex-wrap: wrap; gap: 8px; margin: 18px 0 10px; }
+.private-filter-links a { padding: 9px 16px; border: 1px solid var(--kb-border); border-radius: 6px; color: var(--kb-text); text-decoration: none; background: white; font-size: 14px; }
+.private-filter-links a.active { color: white; background: var(--kb-green); border-color: var(--kb-green); }
+.private-filter-links span { margin-left: 5px; font-size: 12px; }
+.private-count-note { color: var(--kb-muted); font-size: 12px; line-height: 1.7; }
+.private-stats { margin: 18px 0; }
+.batch-switch { display: flex; gap: 8px; padding: 5px; margin: 20px 0; border: 1px solid var(--kb-border); border-radius: 8px; background: #f1f5f3; }
+.batch-switch button { flex: 1; border: 0; border-radius: 5px; padding: 12px 16px; background: transparent; color: var(--kb-muted); font: inherit; font-weight: 600; cursor: pointer; }
+.batch-switch button[aria-selected="true"] { background: var(--kb-green); color: white; box-shadow: 0 2px 5px #00000012; }
+.batch-switch button:focus-visible { outline: 2px solid var(--kb-blue); outline-offset: 2px; }
+.batch-switch span { display: inline-block; margin-left: 6px; opacity: .85; font-size: 12px; }
+[data-batch-panel][hidden] { display: none !important; }
+.culture-identity { color: var(--kb-muted); font-size: 12px; overflow-wrap: anywhere; }
+.culture-overview { grid-template-columns: minmax(240px, 0.85fr) minmax(320px, 1.4fr); align-items: start; }
+.culture-visual { min-width: 0; }
+.culture-main-image { margin: 0; border: 1px solid var(--kb-border); border-radius: 6px; overflow: hidden; background: white; }
+.culture-main-preview { width: 100%; height: 290px; object-fit: contain; display: block; background: #f4f6f5; }
+.culture-main-caption { padding: 10px 12px; color: var(--kb-muted); font-size: 13px; }
+.culture-image-card { margin-top: 12px; padding: 12px; border: 1px solid var(--kb-border); border-radius: 6px; background: #fff; }
+.culture-image-card h4 { margin: 0 0 12px; font-size: 14px; }
+.culture-image-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.culture-image-options button { padding: 4px; background: white; border: 1px solid var(--kb-border); border-radius: 5px; cursor: pointer; color: var(--kb-text); }
+.culture-image-options button[aria-pressed="true"] { border: 2px solid var(--kb-green); background: var(--kb-green-soft); padding: 3px; }
+.culture-image-options img { width: 100%; height: 74px; object-fit: contain; display: block; }
+.culture-image-options span { display: block; font-size: 12px; margin: 5px 0; }
+.culture-image-card > p { color: var(--kb-muted); font-size: 12px; line-height: 1.7; margin: 10px 0 0; }
+.culture-biochemical { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 12px 0; }
+.culture-biochemical > div { padding: 10px 12px; background: #f4f7f6; border: 1px solid var(--kb-border); border-radius: 5px; }
+.culture-biochemical dt { font-size: 12px; color: var(--kb-muted); }
+.culture-biochemical dd { margin: 6px 0 0; font-weight: 600; }
+.culture-biochemical small { font-size: 11px; margin-left: 6px; color: var(--kb-muted); font-weight: normal; }
+.culture-section { border-top: 1px solid var(--kb-border); padding: 14px 0; }
+.culture-section summary { font-weight: 600; cursor: pointer; }
+.culture-morphology { margin-top: 15px; }
+.culture-morphology p, .culture-review-notes { line-height: 1.8; font-size: 13px; white-space: pre-wrap; }
+.culture-protocol { font-size: 12px; margin-top: 12px; color: var(--kb-muted); }
+.disinfectant-rule { margin-top: 6px; font-size: 12px; overflow-wrap: anywhere; }
+.disinfectant-rule summary { color: var(--kb-green); cursor: pointer; }
+.disinfectant-rule dt { margin-top: 9px; font-weight: 600; }
+.disinfectant-rule dd { margin: 4px 0 0; line-height: 1.6; }
+.culture-tof h4 { margin: 0 0 14px; }
+.culture-tof figure { margin: 0; }
+.culture-tof img { display: block; width: 100%; height: auto; border: 1px solid var(--kb-border); border-radius: 6px; box-sizing: border-box; }
+.culture-tof figcaption { margin-top: 8px; color: var(--kb-muted); font-size: 12px; }
+.private-sequence { white-space: pre-wrap; overflow-wrap: anywhere; }
+.culture-sequence h4 { margin: 0 0 12px; }
+.culture-sequence details > summary { cursor: pointer; }
+.culture-sequence .private-sequence { padding: 14px; background: #f4f7f6; line-height: 1.7; }
+.culture-sequence-note { padding: 10px 12px; background: var(--kb-amber-soft); color: var(--kb-amber); font-size: 13px; line-height: 1.7; }
+@media (max-width: 950px) { .culture-overview { grid-template-columns: 1fr; } }
+@media (max-width: 600px) { .private-results th, .private-results td { padding: 10px 4px; font-size: 12px; } }

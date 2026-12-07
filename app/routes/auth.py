@@ -11,12 +11,17 @@ from flask import (
     url_for,
 )
 from flask_login import current_user, login_required, login_user, logout_user
+from werkzeug.security import check_password_hash, generate_password_hash
 
 from app.extensions import db, login_manager
 from app.models.user import User, audit, is_locked, register_login_failure
 from app.services.rate_limit import limiter
+from app.services.password_policy import password_validation_error
 
 auth_bp = Blueprint("auth", __name__)
+
+# 进程初始化时只生成一次，与新账号使用同一 Werkzeug 默认算法；未知账号也执行慢哈希。
+_DUMMY_PASSWORD_HASH = generate_password_hash("invalid-account-placeholder")
 
 login_manager.login_view = "auth.login"
 login_manager.login_message = "请先登录"
@@ -25,9 +30,16 @@ login_manager.login_message = "请先登录"
 @login_manager.user_loader
 def load_user(user_id):
     try:
-        return db.session.get(User, int(user_id))
+        user = db.session.get(User, int(user_id))
     except (TypeError, ValueError):
         return None
+    if user is None or not user.is_active:
+        # 停用/删除账号后同时撤销现有会话和 remember cookie，避免重新启用时旧会话复活。
+        for key in ("_user_id", "_fresh", "_id", "_remember_seconds"):
+            session.pop(key, None)
+        session["_remember"] = "clear"
+        return None
+    return user
 
 
 def _safe_next(target):
@@ -54,13 +66,14 @@ def login():
         remember = request.form.get("remember") == "1"
 
         user = User.query.filter_by(username=username).first()
+        if user:
+            password_matches = user.check_password(password)
+        else:
+            check_password_hash(_DUMMY_PASSWORD_HASH, password)
+            password_matches = False
+        locked = bool(user and is_locked(user))
 
-        # 锁定检查提前：锁定期间继续提交错误密码不再延长 locked_until（防无限续锁）
-        if user and is_locked(user):
-            flash("登录失败次数过多，账号已临时锁定，请稍后再试", "error")
-            return render_template("auth/login.html", next_url=request.args.get("next"))
-
-        if not user or not user.check_password(password):
+        if not user or not password_matches or locked or not user.is_active:
             # 限流仅统计失败尝试（成功登录不计入，避免正常使用被误伤）
             fail_limit, fail_window = current_app.config.get("LOGIN_RATE_FAIL_PER_USER", (60, 300))
             fail_key = f"login:fail:{request.remote_addr}:{username}"
@@ -73,16 +86,19 @@ def login():
                 flash("尝试过于频繁，请稍后再试", "error")
                 return render_template("auth/login.html", next_url=request.args.get("next"))
 
-            if user:
+            if user and not password_matches and not locked:
                 register_login_failure(user)
+                became_locked = is_locked(user)
                 db.session.commit()
                 audit("login_failed", f"密码错误：{username}", username=username,
                       ip=request.remote_addr)
-            flash("用户名或密码错误", "error")
-            return render_template("auth/login.html", next_url=request.args.get("next"))
-
-        if not user.is_active:
-            # 统一文案，避免暴露账号状态（枚举）
+                if became_locked:
+                    audit("account_locked", f"账号进入临时锁定：{username}（连续登录失败达到上限）",
+                          username=username, ip=request.remote_addr)
+            elif user:
+                # 锁定期间不延长 locked_until；停用/锁定仍记录审计，但不暴露账号状态。
+                audit("login_failed", f"登录被拒绝（账号停用或临时锁定）：{username}",
+                      username=username, ip=request.remote_addr)
             flash("用户名或密码错误", "error")
             return render_template("auth/login.html", next_url=request.args.get("next"))
 
@@ -129,8 +145,9 @@ def change_password():
         if not current_user.check_password(old_password):
             flash("当前密码不正确", "error")
             return render_template("auth/change_password.html")
-        if len(new_password) < 8:
-            flash("新密码至少 8 位", "error")
+        password_error = password_validation_error(new_password, current_user.username)
+        if password_error:
+            flash(password_error, "error")
             return render_template("auth/change_password.html")
         if new_password != confirm_password:
             flash("两次输入的新密码不一致", "error")

@@ -1,5 +1,5 @@
 {% extends "layout.html" %}
-{% block title %}{{ record.species_name or '菌株详情' }} - 微生物知识库{% endblock %}
+{% block title %}{{ record.species_name or '菌株详情' }} - 菌种知识库{% endblock %}
 
 {% block extra_css %}
 <link rel="stylesheet" href="{{ url_for('static', filename='css/strain_showcase.css') }}">
@@ -32,7 +32,7 @@
             <div class="record-flags">
                 <span class="domain-badge">{{ record.domain_name or '未分类' }}</span>
                 {% if (record.type_strain or '')|lower == 'yes' %}<span class="type-badge">模式菌株</span>{% endif %}
-                {% if environment_strains %}<span class="local-badge">本地环境库增强</span>{% endif %}
+                {% if environment_strains or culture_batches %}<span class="local-badge">本地环境库增强</span>{% endif %}
             </div>
             <h1>{{ record.species_name or record.full_scientific_name or ('BacDive ' ~ record.bacdive_id) }}</h1>
             {% if record.species_name_zh %}<p class="detail-chinese-name">{{ record.species_name_zh }}</p>{% endif %}
@@ -42,7 +42,7 @@
             {% if record.description %}<p class="detail-summary">{{ record.description }}</p>{% endif %}
         </div>
         <dl class="identity-panel">
-            <div><dt>BacDive ID</dt><dd>{{ record.bacdive_id }}</dd></div>
+            <div><dt>BacDive ID</dt><dd>{{ record.bacdive_id or '待关联' }}</dd></div>
             <div><dt>DSM 编号</dt><dd>{{ record.dsm_number or '-' }}</dd></div>
             <div><dt>菌株编号</dt><dd>{{ record.strain_designation or '-' }}</dd></div>
             <div><dt>NCBI Tax ID</dt><dd>{{ record.ncbi_tax_id or '-' }}</dd></div>
@@ -62,15 +62,26 @@
         {% endif %}
     </section>
 
-    {% if environment_strains %}
-    <section class="detail-band environment-band">
+    {% if environment_strains or culture_batches %}
+    {% set research_selected = request.args.get('view') == 'research' or ((force_research or request.args.get('batch')) and request.args.get('view') != 'legacy') %}
+    <section class="detail-band environment-band" id="local-evidence" data-batch-switch data-record-key="{{ record.id or record.strain_designation }}" data-force-batch-tab="{{ 'research' if research_selected else ('legacy' if request.args.get('view') == 'legacy' else '') }}">
         <div class="section-heading">
-            <div><p class="eyebrow">本地环境菌数据库</p><h2>环境菌增强资料</h2></div>
-            <span>{{ environment_strains|length }} 条匹配</span>
+            <div><p class="eyebrow">本地录入的菌种资料</p><h2>环境菌增强资料</h2></div>
+            <span>{{ environment_strains|length + culture_batches|length }} 条本地记录</span>
         </div>
-        <p class="environment-intro">以下为与当前 BacDive 菌种匹配的本地环境菌记录，用实测培养影像、培养条件与特征图谱补充公开数据库资料。</p>
+        <p class="environment-intro">{% if record.bacdive_id %}以下本地培养资料按同种学名关联，用于补充 BacDive 公开资料。各批实测结果分别保留。{% else %}本地培养资料已收录，BacDive 关联仍待核对。{% endif %}</p>
+        {% if environment_strains and culture_batches %}
+        <div class="batch-switch" role="tablist" aria-label="私有批次资料">
+            <button type="button" role="tab" id="legacy-batch-tab" data-batch-tab="legacy" aria-controls="legacy-batch-panel" aria-selected="{{ 'false' if research_selected else 'true' }}" tabindex="{{ '-1' if research_selected else '0' }}">既有批次 <span>{{ environment_strains|length }}</span></button>
+            <button type="button" role="tab" id="research-batch-tab" data-batch-tab="research" aria-controls="research-batch-panel" aria-selected="{{ 'true' if research_selected else 'false' }}" tabindex="{{ '0' if research_selected else '-1' }}">研究批次 <span>{{ culture_batches|length }}</span></button>
+        </div>
+        {% endif %}
+        {% if culture_batches %}<div id="research-batch-panel" data-batch-panel="research" role="tabpanel" {% if environment_strains %}aria-labelledby="research-batch-tab"{% endif %} {% if environment_strains and not research_selected %}hidden{% endif %}>
+        {% include 'strain_showcase/culture_evidence.html' %}
+        </div>{% endif %}
+        {% if environment_strains %}<div id="legacy-batch-panel" data-batch-panel="legacy" role="tabpanel" {% if culture_batches %}aria-labelledby="legacy-batch-tab"{% endif %} {% if culture_batches and research_selected %}hidden{% endif %}>
         {% for strain in environment_strains %}
-        <article class="environment-record">
+        <article class="environment-record" id="environment-strain-{{ strain.id }}">
             <header class="environment-record-header">
                 <div>
                     <span class="local-record-label">本地环境菌</span>
@@ -162,9 +173,11 @@
             </div>
         </article>
         {% endfor %}
+        </div>{% endif %}
     </section>
     {% endif %}
 
+    {% if record.bacdive_id %}
     <section class="detail-band silva-band" id="silva-16s">
         <div class="section-heading">
             <div><p class="eyebrow">SILVA 138.2 SSURef NR99</p><h2>SILVA 16S rRNA 序列</h2></div>
@@ -200,7 +213,9 @@
         <div class="silva-empty">当前 BacDive 记录没有找到高可信的同物种 SILVA 序列。</div>
         {% endif %}
     </section>
+    {% endif %}
 
+    {% if record.bacdive_id %}
     <section class="detail-band data-band">
         <div class="section-heading"><h2>BacDive 完整资料</h2><span>公开数据</span></div>
         <div class="data-sections">
@@ -212,14 +227,15 @@
             {% endfor %}
         </div>
     </section>
+    {% endif %}
 
     <footer class="source-note">
-        <span>数据来源：BacDive</span>
+        <span>数据来源：{{ 'BacDive + 本地录入的菌种资料' if record.bacdive_id else '本地录入的菌种资料' }}</span>
         <span>本地文件：{{ record.source_file or '-' }}</span>
         <span>记录更新：{{ record.updated_at.strftime('%Y-%m-%d') if record.updated_at else '-' }}</span>
     </footer>
 </main>
-<script>
+<script nonce="{{ csp_nonce() }}">
 document.querySelectorAll('.copy-sequence').forEach(function (button) {
     button.addEventListener('click', function () {
         var sequence = document.getElementById(button.dataset.sequenceId).textContent.trim();
@@ -231,3 +247,4 @@ document.querySelectorAll('.copy-sequence').forEach(function (button) {
 });
 </script>
 {% endblock %}
+{% block extra_js %}<script src="{{ url_for('static', filename='js/strain_showcase.js') }}"></script>{% endblock %}

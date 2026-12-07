@@ -105,3 +105,147 @@ class TestAdminRoleHierarchy:
         )
         assert resp.status_code == 200
         assert resp.get_json()["success"] is True
+
+
+class TestRequestPermissionCache:
+    def test_pages_read_permissions_once_and_api_probes_schema_once(self, app, client,
+                                                                  temp_operator):
+        from sqlalchemy import event
+        from app.extensions import db
+        from conftest import VENDOR_TOKEN
+
+        login(client, temp_operator.username, "TestPass123")
+        with app.app_context():
+            engine = db.engine
+        statements = []
+
+        def capture(connection, cursor, statement, parameters, context, many):
+            statements.append(statement)
+
+        event.listen(engine, "before_cursor_execute", capture)
+        try:
+            for path in ("/", "/strain_showcase/"):
+                statements.clear()
+                assert client.get(path).status_code == 200
+                assert sum("FROM sys_role_permission" in sql for sql in statements) == 1
+                if path == "/strain_showcase/":
+                    assert sum('table_info("knowledge_culture_batch")' in sql
+                               for sql in statements) == 1
+            statements.clear()
+            response = app.test_client().get("/api/v1/knowledge/search", headers={
+                "Authorization": f"Bearer {VENDOR_TOKEN}",
+            })
+            assert response.status_code == 200
+            assert sum('table_info("knowledge_culture_batch")' in sql
+                       for sql in statements) == 1
+        finally:
+            event.remove(engine, "before_cursor_execute", capture)
+
+    def test_cached_sets_and_apps_are_isolated(self, app, restore_permissions):
+        from flask import Flask
+        from app.extensions import db
+        from app.models.user import RolePermission, get_role_permissions, set_role_permissions
+
+        with app.app_context():
+            set_role_permissions("operator", ["strain_db"])
+            set_role_permissions("admin", ["analysis"])
+            db.session.commit()
+        other = Flask("permission-cache-isolation")
+        other.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///:memory:"
+        db.init_app(other)
+        try:
+            with other.app_context():
+                RolePermission.__table__.create(db.engine)
+                db.session.add(RolePermission(role="operator", permission="strain_showcase"))
+                db.session.commit()
+            with app.test_request_context("/"):
+                permissions = get_role_permissions("operator")
+                assert isinstance(permissions, set)
+                permissions.clear()
+                assert get_role_permissions("operator") == {"strain_db"}
+                assert get_role_permissions("admin") == {"analysis"}
+                with other.app_context():
+                    assert get_role_permissions("operator") == {"strain_showcase"}
+                assert get_role_permissions("operator") == {"strain_db"}
+        finally:
+            with other.app_context():
+                db.session.remove()
+                db.engine.dispose()
+
+    def test_set_permissions_invalidates_same_request_including_rollback(self, app,
+                                                                     restore_permissions):
+        from types import SimpleNamespace
+        from app.extensions import db
+        from app.models.user import get_role_permissions, set_role_permissions, user_has_permission
+
+        with app.app_context():
+            set_role_permissions("operator", ["strain_showcase"])
+            db.session.commit()
+        user = SimpleNamespace(role="operator", is_active=True)
+        with app.test_request_context("/"):
+            assert user_has_permission(user, "strain_showcase") is True
+            set_role_permissions("operator", ["strain_db"])
+            assert user_has_permission(user, "strain_showcase") is False
+            assert get_role_permissions("operator") == {"strain_db"}
+            db.session.rollback()
+            assert user_has_permission(user, "strain_showcase") is True
+            user.is_active = False
+            assert user_has_permission(user, "strain_showcase") is False
+
+    def test_revocation_takes_effect_on_next_request(self, app, client, temp_operator,
+                                                   restore_permissions):
+        from app.extensions import db
+        from app.models.user import RolePermission, set_role_permissions
+
+        with app.app_context():
+            set_role_permissions("operator", ["strain_showcase"])
+            db.session.commit()
+        login(client, temp_operator.username, "TestPass123")
+        assert client.get("/strain_showcase/").status_code == 200
+        with app.app_context():
+            RolePermission.query.filter_by(role="operator").delete()
+            db.session.commit()
+        assert client.get("/strain_showcase/").status_code == 403
+        assert 'href="/strain_showcase/"' not in client.get("/").get_data(as_text=True)
+
+    def test_permission_reads_outside_requests_are_not_cached(self, app, restore_permissions):
+        from app.extensions import db
+        from app.models.user import RolePermission, get_role_permissions, set_role_permissions
+
+        with app.app_context():
+            set_role_permissions("operator", ["strain_showcase"])
+            db.session.commit()
+            assert get_role_permissions("operator") == {"strain_showcase"}
+            RolePermission.query.filter_by(role="operator").delete()
+            db.session.commit()
+            assert get_role_permissions("operator") == set()
+
+
+class TestRequestKnowledgeSchemaCache:
+    def test_schema_probe_is_request_local_and_app_isolated(self, app):
+        from flask import Flask
+        from app.extensions import db
+        from app.models import CultureBatch
+        from app.services.private_knowledge import tables_ready
+
+        other = Flask("schema-cache-isolation")
+        other.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///:memory:"
+        db.init_app(other)
+        try:
+            with app.test_request_context("/"):
+                assert tables_ready() is True
+                with other.app_context():
+                    assert tables_ready() is False
+                    CultureBatch.__table__.create(db.engine)
+                    assert tables_ready() is False
+                assert tables_ready() is True
+            with other.test_request_context("/"):
+                assert tables_ready() is True
+            with other.app_context():
+                assert tables_ready() is True
+                CultureBatch.__table__.drop(db.engine)
+                assert tables_ready() is False
+        finally:
+            with other.app_context():
+                db.session.remove()
+                db.engine.dispose()

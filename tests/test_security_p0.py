@@ -12,10 +12,63 @@
 """
 import io
 import os
+from pathlib import Path
+import shutil
 import struct
+import subprocess
 import zlib
 
 import pytest
+
+
+def test_fetch_csrf_wrapper_checks_origin_and_preserves_request_headers():
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node is required for the real fetch-wrapper regression")
+    script = r"""
+const fs = require('node:fs');
+const vm = require('node:vm');
+const assert = require('node:assert/strict');
+const source = fs.readFileSync('app/templates/layout.html', 'utf8')
+    .match(/<script\b[^>]*>([\s\S]*?)<\/script>/)[1];
+const calls = [];
+const window = {
+    location: {origin:'http://lab.local', href:'http://lab.local/ai_detection',
+               pathname:'/ai_detection', search:''},
+    fetch: async (input, init) => {
+        calls.push({input, init});
+        return {status:200, url:'http://lab.local/api/test', redirected:false};
+    }
+};
+vm.runInNewContext(source, {window, URL, Headers,
+    document:{querySelector:()=>({getAttribute:()=> 'fixture-csrf'})}});
+(async () => {
+    const verify = async (input, init, expected) => {
+        await window.fetch(input, init);
+        const call = calls.at(-1);
+        assert.equal(new Headers(call.init.headers || call.input.headers)
+            .get('X-CSRF-Token'), expected);
+        return call;
+    };
+    await verify('/api/test', {method:'POST'}, 'fixture-csrf');
+    await verify(new URL('http://lab.local/api/test'), {method:'DELETE'}, 'fixture-csrf');
+    await verify('//evil.example/api/test', {method:'POST'}, null);
+    await verify('http://lab.local.evil.example/api/test', {method:'POST'}, null);
+    await verify('http://lab.local:8000/api/test', {method:'POST'}, null);
+    await verify('/api/test', {method:'GET'}, null);
+    const call = await verify(new Request('http://lab.local/api/test', {
+        method:'POST', headers:{'X-Fixture':'kept'}, body:'fixture'
+    }), undefined, 'fixture-csrf');
+    assert.equal(new Headers(call.init.headers).get('X-Fixture'), 'kept');
+    await verify('/api/test', {method:'POST', headers:{'x-csrf-token':'custom-token'}},
+        'custom-token');
+})().catch(error => {console.error(error); process.exitCode = 1;});
+"""
+    result = subprocess.run(
+        [node, "-e", script], cwd=Path(__file__).resolve().parents[1],
+        capture_output=True, text=True, timeout=15,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def _png_with_dims(width, height):
@@ -127,6 +180,61 @@ class TestSecurityHeaders:
         assert resp.headers.get("X-Content-Type-Options") == "nosniff"
         assert resp.headers.get("X-Frame-Options") == "SAMEORIGIN"
         assert "default-src" in resp.headers.get("Content-Security-Policy", "")
+
+    @pytest.mark.parametrize("path", ("/", "/ai_detection", "/analysis/", "/admin/accounts", "/admin/permissions"))
+    def test_inline_scripts_have_matching_per_request_nonce(self, super_client, path):
+        import re
+        from html.parser import HTMLParser
+
+        class Scripts(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.tags = []
+
+            def handle_starttag(self, tag, attrs):
+                if tag == "script":
+                    self.tags.append(dict(attrs))
+
+        response = super_client.get(path)
+        assert response.status_code == 200
+        policy = response.headers["Content-Security-Policy"]
+        script_policy = next(part.strip() for part in policy.split(";") if part.strip().startswith("script-src "))
+        nonce = re.search(r"'nonce-([^']+)'", script_policy).group(1)
+        assert "'unsafe-inline'" not in script_policy and "https:" not in script_policy
+        assert "connect-src 'self';" in policy and "form-action 'self'" in policy
+        assert "img-src 'self' data: blob: http: https:" in policy
+        parsed = Scripts()
+        parsed.feed(response.get_data(as_text=True))
+        inline = [attrs for attrs in parsed.tags if not attrs.get("src")]
+        assert inline and all(attrs.get("nonce") == nonce for attrs in inline)
+        assert all(not attrs.get("src", "").startswith(("http:", "https:", "//")) for attrs in parsed.tags)
+        again = super_client.get(path)
+        assert nonce not in again.headers["Content-Security-Policy"]
+
+    def test_every_inline_template_script_declares_nonce(self):
+        import re
+        template_root = Path(__file__).resolve().parents[1] / "app" / "templates"
+        for template in template_root.rglob("*.html"):
+            for tag in re.findall(r"<script\b[^>]*>", template.read_text(encoding="utf-8")):
+                if not re.search(r"\bsrc\s*=", tag):
+                    assert 'nonce="{{ csp_nonce() }}"' in tag, template.name
+
+    def test_nonce_is_request_scoped_even_with_reused_app_context(self, app, super_client):
+        with app.app_context():
+            first = super_client.get("/").headers["Content-Security-Policy"]
+            second = super_client.get("/").headers["Content-Security-Policy"]
+        assert first != second
+
+    @pytest.mark.parametrize("method", ("get", "post"))
+    @pytest.mark.parametrize("path", ("/api/not-a-real-endpoint", "/api/v1/knowledge/not-an-integer"))
+    def test_unknown_api_is_json_404_before_session_gate(self, client, method, path):
+        response = getattr(client, method)(path)
+        assert response.status_code == 404
+        assert response.get_json() == {"success": False, "message": "接口不存在"}
+
+    def test_existing_api_still_requires_authentication(self, client):
+        assert client.get("/api/check_sample_code", query_string={"sample_code": "x"}).status_code == 401
+        assert client.get("/api/v1/knowledge/search").status_code == 401
 
     def test_413_returns_json_for_api(self, app, super_client):
         app.config["MAX_CONTENT_LENGTH"] = 1024

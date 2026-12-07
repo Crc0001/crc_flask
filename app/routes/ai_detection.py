@@ -5,6 +5,7 @@ from datetime import datetime
 
 import pandas as pd
 import requests
+from sqlalchemy.orm import defer
 from flask import (
     Blueprint,
     current_app,
@@ -20,8 +21,11 @@ from flask_login import current_user
 
 from app.config import APP_ROLE
 from app.extensions import db
-from app.models.sample import Sample
+from app.models.sample import Sample, SampleReportEvidence, report_evidence_table_exists
+from app.models.sample_lite import SampleLite
 from app.models.user import audit
+from app.services.evidence_inputs import MAX_MALDI_TXT_BYTES
+from app.services.report_evidence import REPORT_SAVE_PATH, read_report_evidence
 from app.services.report_pdf import build_detection_report_pdf
 from app.services.upload_guard import validate_image_upload
 
@@ -312,12 +316,13 @@ def ai_detection():
         error_message=None,
         detect_count=0,
         maldi_image_url=None,
+        max_maldi_txt_bytes=MAX_MALDI_TXT_BYTES,
     )
 
 
-@ai_detection_bp.route("/api/save_detection_report", methods=["POST"])
+@ai_detection_bp.route(REPORT_SAVE_PATH, methods=["POST"])
 def save_detection_report():
-    """保存检测报告到菌种数据库（sample表）"""
+    """Save the sample and its report evidence in one transaction."""
     try:
         sample_code = (request.form.get("sample_code") or "").strip()
         collect_date_str = (request.form.get("collect_date") or "").strip()
@@ -346,19 +351,19 @@ def save_detection_report():
                     "message": "采集日期格式错误，应为 YYYY-MM-DD"
                 })
 
-        maldi_file = request.files.get("maldi_image")
-        mass_spectrum = None
-        if maldi_file and maldi_file.filename:
-            spectrum_bytes = maldi_file.read()
-            ok, message, _ = validate_image_upload(maldi_file.filename, spectrum_bytes)
-            if not ok:
-                return jsonify({
-                    "success": False,
-                    "message": f"MALDI质谱图无效：{message}"
-                })
-            mass_spectrum = spectrum_bytes
+        try:
+            archive, mass_spectrum = read_report_evidence(request.form, request.files)
+        except ValueError as exc:
+            return jsonify({"success": False, "message": str(exc)}), 400
+        if archive and not report_evidence_table_exists():
+            return jsonify({
+                "success": False,
+                "message": "当前数据库缺少检测资料表，请联系管理员完成数据库升级后再录入",
+            }), 503
 
-        target = Sample.query.filter_by(sample_code=sample_code).first()
+        # Serialize concurrent updates of an existing sample and its one-to-one archive.
+        target = (Sample.query.options(defer(Sample.mass_spectrum)).filter_by(sample_code=sample_code)
+                  .with_for_update().first())
         now = datetime.now()
 
         if target:
@@ -367,8 +372,6 @@ def save_detection_report():
             target.final_strain_name = strain_name
             target.last_detect_time = now
             target.last_detect_count = 1
-            if mass_spectrum:
-                target.mass_spectrum = mass_spectrum
             action = "updated"
         else:
             target = Sample(
@@ -378,11 +381,29 @@ def save_detection_report():
                 final_strain_name=strain_name,
                 last_detect_time=now,
                 last_detect_count=1,
-                mass_spectrum=mass_spectrum
             )
             db.session.add(target)
             action = "created"
 
+        if mass_spectrum is not None or "image_data" in archive or "tof_data" in archive:
+            target.mass_spectrum = mass_spectrum
+        if archive:
+            if action == "created":
+                db.session.flush()  # Allocate the sample ID in the same transaction.
+                evidence = None
+            else:
+                # MySQL's regular reads can still see the snapshot taken before
+                # the sample lock. Read the current child row before updating it.
+                evidence = (SampleReportEvidence.query.filter_by(sample_id=target.id)
+                            .populate_existing().with_for_update().one_or_none())
+            if evidence is None:
+                evidence = SampleReportEvidence(sample_id=target.id)
+                db.session.add(evidence)
+            for field, value in archive.items():
+                setattr(evidence, field, value)
+
+        db.session.flush()
+        sample_id = target.id
         db.session.commit()
 
         audit(
@@ -391,13 +412,16 @@ def save_detection_report():
             username=current_user.username,
             ip=request.remote_addr,
         )
-        return jsonify({
+        result = {
             "success": True,
-            "message": "报告已录入菌种数据库(sample)",
-            "sample_id": target.id,
+            "message": "报告已录入菌种数据库",
+            "sample_id": sample_id,
             "action": action,
-            "list_url": url_for("strain_db.index")
-        })
+            "list_url": url_for("strain_db.index"),
+        }
+        if current_user.has_perm("strain_db"):
+            result["evidence_url"] = url_for("strain_db.evidence", sample_id=sample_id)
+        return jsonify(result)
 
     except HTTPException:
         raise
@@ -418,7 +442,7 @@ def check_sample_code():
         if not code:
             return jsonify({"success": True, "exists": False})
 
-        target = Sample.query.filter_by(sample_code=code).first()
+        target = Sample.query.options(defer(Sample.mass_spectrum)).filter_by(sample_code=code).first()
         if not target:
             return jsonify({"success": True, "exists": False})
 

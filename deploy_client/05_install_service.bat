@@ -45,8 +45,9 @@ if errorlevel 1 (
     )
 ) else (
     net user %SVCUSER% %SVCPWD% >nul 2>&1
+    if errorlevel 1 goto accountfail
 )
-rem remove the account from local Users group: service logon only, no interactive login
+rem remove the default Users-group membership when present
 net localgroup Users %SVCUSER% /delete >nul 2>&1
 
 "%NSSM%" status %SVC% >nul 2>&1
@@ -71,10 +72,13 @@ if errorlevel 1 (
 
 rem grant the account access to the install dir (app writes logs/uploads/results/instance)
 icacls "%TARGET%" /grant "%SVCUSER%:(OI)(CI)M" /T /Q >nul
+if errorlevel 1 goto aclfail
 rem instance\ holds secrets (SECRET_KEY, DB password, tokens): restrict to Admins/SYSTEM/service
-icacls "%TARGET%\instance" /inheritance:r /grant:r Administrators:F SYSTEM:F "%SVCUSER%":(OI)(CI)M /Q >nul
+icacls "%TARGET%\instance" /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "%SVCUSER%:(OI)(CI)M" /T /Q >nul
+if errorlevel 1 goto aclfail
 
-mkdir "%TARGET%\logs" 2>nul
+if not exist "%TARGET%\logs\" mkdir "%TARGET%\logs"
+if not exist "%TARGET%\logs\" goto aclfail
 "%NSSM%" set %SVC% AppDirectory "%TARGET%"
 if errorlevel 1 goto setfail
 "%NSSM%" set %SVC% DisplayName "HwishAI Strain Recognition System"
@@ -96,19 +100,20 @@ if errorlevel 1 goto setfail
 "%NSSM%" set %SVC% AppRestartDelay 5000
 if errorlevel 1 goto setfail
 
+rem firewall: client LAN access only; repair the scope of an existing rule too
+netsh advfirewall firewall show rule name="HwishAI 8856" >nul 2>&1
+if errorlevel 1 (
+    netsh advfirewall firewall add rule name="HwishAI 8856" dir=in action=allow protocol=TCP localport=8856 profile=domain,private remoteip=localsubnet enable=yes
+    if errorlevel 1 goto firewallfail
+) else (
+    netsh advfirewall firewall set rule name="HwishAI 8856" new dir=in action=allow protocol=TCP localport=8856 profile=domain,private remoteip=localsubnet enable=yes
+    if errorlevel 1 goto firewallfail
+)
+
 "%NSSM%" restart %SVC% >nul 2>&1
 if errorlevel 1 (
     "%NSSM%" start %SVC%
     if errorlevel 1 goto startfail
-)
-
-rem firewall: allow LAN access on 8856
-netsh advfirewall firewall show rule name="HwishAI 8856" >nul 2>&1
-if errorlevel 1 (
-    netsh advfirewall firewall add rule name="HwishAI 8856" dir=in action=allow protocol=TCP localport=8856
-    if errorlevel 1 (
-        echo [WARN] Failed to add firewall rule - LAN clients may not connect.
-    )
 )
 
 rem desktop shortcut: user just double-clicks to open the system
@@ -131,5 +136,20 @@ exit /b 1
 
 :startfail
 echo [ERROR] Failed to start service. Check %TARGET%\logs\service_err.log
+pause
+exit /b 1
+
+:accountfail
+echo [ERROR] Failed to update service account password. Service was not started.
+pause
+exit /b 1
+
+:aclfail
+echo [ERROR] Failed to secure application files or create the logs directory. Service was not started.
+pause
+exit /b 1
+
+:firewallfail
+echo [ERROR] Failed to configure the client firewall scope. Service was not started.
 pause
 exit /b 1

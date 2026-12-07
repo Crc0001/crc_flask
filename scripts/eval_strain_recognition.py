@@ -25,9 +25,13 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from app.services.crop_plate_batch import crop_plate
 from app.services.recognition import (
     ENABLE_PLATE_CROP,
+    ENABLE_TRAINING_DOMAIN_NORMALIZE,
     _select_detection_image,
-    _should_slice_image,
-    _training_view,
+)
+from app.services.tile_selection import (
+    normalize_plate_image,
+    should_slice_image,
+    training_view,
 )
 from app.services.yolo_service import classify_images
 
@@ -72,7 +76,7 @@ def process_image(image_bgr):
     detection_image = image_bgr
     plate_geometry = None
     plate_crop = {"detected": False, "applied": False, "confidence": None}
-    is_large = _should_slice_image(image_bgr.shape[1], image_bgr.shape[0])
+    is_large = should_slice_image(image_bgr.shape[1], image_bgr.shape[0])
 
     if ENABLE_PLATE_CROP and is_large:
         try:
@@ -98,6 +102,16 @@ def process_image(image_bgr):
         except Exception as exc:
             plate_crop["error"] = str(exc)
 
+    # 与生产 orb_detect 一致：切片前短边归一化到 1200（训练域锚点，消除分辨率漂移）
+    if ENABLE_TRAINING_DOMAIN_NORMALIZE and is_large:
+        detection_image, normalize_scale = normalize_plate_image(detection_image)
+        if plate_geometry:
+            plate_geometry = {
+                "cx": plate_geometry["cx"] * normalize_scale,
+                "cy": plate_geometry["cy"] * normalize_scale,
+                "radius": plate_geometry["radius"] * normalize_scale,
+            }
+
     # 与生产 orb_detect 一致：切片前先保存整皿图（切片后 detection_image 会被重绑定为最佳块）
     whole_plate_image = detection_image
     detection_image, _, selected_classification, image_selection = (
@@ -110,14 +124,15 @@ def process_image(image_bgr):
     )
     classification = selected_classification
     if classification is None:
-        results = classify_images([detection_image])
+        # 与生产 orb_detect 一致：非切片路径统一还原训练域视图后整图分类
+        results = classify_images([training_view(detection_image)])
         classification = results[0] if results else None
 
     # 整皿覆盖逻辑（与生产 orb_detect 一致：训练域视图 中心75%方窗->短边1200）
     whole_plate_classification = None
     if is_large:
         try:
-            plate_view = _training_view(whole_plate_image)
+            plate_view = training_view(whole_plate_image)
             wp_results = classify_images([plate_view])
             whole_plate_classification = wp_results[0] if wp_results else None
         except Exception:

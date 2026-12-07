@@ -43,6 +43,7 @@
                             {% endif %}
                         </td>
                         <td>
+                            <a class="action-btn evidence-link" href="{{ url_for('strain_db.evidence', sample_id=r.id) }}">检测资料</a>
                             <button class="action-btn edit-btn" data-id="{{ r.id }}">编辑</button>
                             <button class="action-btn delete-btn" data-id="{{ r.id }}">删除</button>
                         </td>

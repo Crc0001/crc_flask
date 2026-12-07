@@ -1,28 +1,47 @@
 {% extends "layout.html" %}
 {% block title %}菌种知识库{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{{ url_for('static', filename='css/strain_showcase.css') }}">{% endblock %}
 
 {% block content %}
 <div class="kb-page">
     <h2 style="margin-bottom: 14px;">🌱 菌种知识库</h2>
-    <div class="kb-tip">数据来源于 HwishAI 知识库服务（共 {{ total }} 条记录），检索结果实时返回。</div>
+    <p class="kb-tip">收录本地录入的菌种资料，供日常查询与参考。</p>
+    <div class="kb-tip">{{ '私有资料筛选结果' if filters.get('environment_only') == '1' else '知识库检索结果' }}：共 {{ total }} 条记录。</div>
+    {% if private_stats %}<div class="stat-strip private-stats" aria-label="私有库统计">
+        <div><strong>{{ private_stats.total }}</strong><span>私有资料总数</span></div>
+        <div><strong>{{ private_stats.strain_count }}</strong><span>既有菌株记录</span></div>
+        <div><strong>{{ private_stats.batch_count }}</strong><span>研究批次</span></div>
+    </div>{% endif %}
 
     <form method="get" class="kb-search">
-        <input type="text" name="q" value="{{ filters.get('q', '') }}" placeholder="搜索学名 / 中文名 / BacDive 编号">
-        <input type="text" name="genus" value="{{ filters.get('genus', '') }}" placeholder="属名（可选）">
-        <select name="type_strain">
+        <input type="text" name="q" maxlength="{{ knowledge_query_max_length }}" value="{{ filters.get('q', '') }}" placeholder="{{ '搜索学名 / 中文名 / HS / HSM 编号' if filters.get('environment_only') == '1' else '搜索学名 / 中文名 / HSM / BacDive 编号' }}">
+        <input type="text" name="genus" maxlength="{{ knowledge_query_max_length }}" value="{{ filters.get('genus', '') }}" placeholder="属名（可选）">
+        <select name="type_strain" {% if filters.get('environment_only') == '1' %}disabled{% endif %}>
             <option value="">全部类型</option>
             <option value="yes" {{ 'selected' if filters.get('type_strain') == 'yes' }}>模式菌株</option>
             <option value="no" {{ 'selected' if filters.get('type_strain') == 'no' }}>非模式菌株</option>
         </select>
+        <label class="private-only"><input type="checkbox" name="environment_only" value="1" {% if filters.get('environment_only') == '1' %}checked{% endif %}>仅看我的私有库</label>
+        {% if filters.get('environment_only') == '1' %}<input type="hidden" name="private_kind" value="{{ private_kind }}">{% endif %}
         <button type="submit">搜索</button>
     </form>
 
-    {% if not records %}
+    {% if filters.get('environment_only') == '1' %}
+    <nav class="private-filter-links" aria-label="私有资料分类">
+        {% for kind, label, count in [('all', '全部', private_stats.get('total', 'NaN')), ('strain', '既有记录', private_stats.get('strain_count', 'NaN')), ('batch', '研究批次', private_stats.get('batch_count', 'NaN'))] %}
+        <a href="{{ url_for('strain_showcase.index', environment_only='1', private_kind=kind, q=filters.get('q', ''), genus=filters.get('genus', '')) }}" {% if private_kind == kind %}class="active" aria-current="page"{% endif %}>{{ label }} <span>{{ count }}</span></a>
+        {% endfor %}
+    </nav>
+    <p class="private-count-note">按私有记录编号计数，同种不同批次分别保留。模式菌株筛选用于公开库。</p>
+    {% endif %}
+
+    {% if not records and not local_records %}
         <div class="kb-empty">未找到匹配记录，请更换关键词重试。</div>
     {% else %}
     <div class="kb-grid">
+        {% include 'strain_showcase/local_record_cards.html' %}
         {% for r in records %}
-        <a class="kb-card" href="{{ url_for('strain_showcase.detail', record_id=r.record_id) }}">
+        <a class="kb-card" href="{{ url_for('strain_showcase.detail', record_id=r.record_id, view='research' if filters.get('q','').upper().startswith('HSM') else none) }}">
             <div class="kb-name">{{ r.species_name_zh or r.species_name or r.full_scientific_name }}</div>
             <div class="kb-latin">{{ r.species_name or r.full_scientific_name }}</div>
             <div class="kb-meta">
@@ -30,6 +49,7 @@
                 {% if r.type_strain == 'yes' %}<span class="kb-tag">模式菌株</span>{% endif %}
             </div>
             <div class="kb-desc">{{ r.description_short or '' }}</div>
+            {% if r.private_batch_count %}<div class="kb-tag">{{ r.private_batch_count }} 组私有培养资料</div>{% endif %}
         </a>
         {% endfor %}
     </div>
@@ -66,6 +86,8 @@
         height: 36px; padding: 0 18px; border: none; border-radius: 6px;
         background: #1e272e; color: #fff; cursor: pointer; font-size: 13px;
     }
+    .kb-search .private-only { display: flex; align-items: center; gap: 6px; white-space: nowrap; font-size: 13px; }
+    .kb-search input[type="checkbox"] { height: auto; }
     .kb-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px; }
     .kb-card {
         display: block; background: #fff; border-radius: 8px; padding: 14px 16px;

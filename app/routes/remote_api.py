@@ -13,7 +13,7 @@ from functools import wraps
 import requests
 from flask import Blueprint, current_app, g, jsonify, request
 
-from app.config import APP_ROLE
+from app.config import APP_ROLE, _parse_vendor_tokens
 from app.models.user import User, audit
 from app.services.rate_limit import limiter
 from app.services.upload_guard import validate_image_upload
@@ -31,18 +31,15 @@ if APP_ROLE == "vendor":
     # 识别管线重，vendor 侧同一时刻只跑一个；请求改为快速失败（429）而非无限排队
     _RECOGNIZE_LOCK = threading.Lock()
 
-# vendor 白名单 token 的端点 scope；值可为 {"name":..., "scopes":[...]} 或纯字符串客户名
-_KNOWN_SCOPES = {"recognize", "knowledge_search", "knowledge_detail"}
-
-
 def _token_from_request():
     """仅接受 Authorization: Bearer <token>。
 
     不再接受 ?token= 查询串回退：token 会进入访问日志/Referer/浏览器历史，泄露面大。
     """
     header = request.headers.get("Authorization", "")
-    if header.startswith("Bearer "):
-        return header[7:].strip()
+    scheme, separator, token = header.partition(" ")
+    if separator and scheme.lower() == "bearer":
+        return token.strip()
     return ""
 
 
@@ -54,16 +51,15 @@ def _authorize_request(scope):
     失败返回 None。
     """
     token = _token_from_request()
-    if not token:
+    if not token or not token.isascii():
         return None
     if APP_ROLE == "vendor":
-        allowed = current_app.config.get("VENDOR_API_TOKENS") or {}
+        allowed = _parse_vendor_tokens(current_app.config.get("VENDOR_API_TOKENS"))
         for candidate, entry in allowed.items():
             if not hmac.compare_digest(candidate, token):
                 continue
             if isinstance(entry, dict):
-                scopes = set(entry.get("scopes") or [])
-                if scope in _KNOWN_SCOPES and scope not in scopes:
+                if scope not in entry["scopes"]:
                     return "forbidden"  # 令牌有效但无该端点权限
                 return token, entry.get("name") or "未命名客户"
             return token, str(entry)
@@ -92,11 +88,6 @@ def require_api_token(scope=None):
     def decorator(view):
         @wraps(view)
         def wrapped(*args, **kwargs):
-            # 无效令牌尝试限流（每 IP）
-            auth_limit, auth_window = current_app.config.get("API_AUTH_RATE_PER_IP", (30, 60))
-            if not limiter.allow(f"api:auth:{request.remote_addr}", auth_limit, auth_window):
-                return jsonify({"success": False, "message": "请求过于频繁，请稍后再试"}), 429
-
             auth = _authorize_request(scope)
             if auth == "forbidden":
                 audit("api_forbidden",
@@ -104,6 +95,11 @@ def require_api_token(scope=None):
                       ip=request.remote_addr)
                 return jsonify({"success": False, "message": "该令牌未授权访问此接口"}), 403
             if not auth:
+                # Only failed authentication consumes this budget. Image galleries
+                # make many valid authenticated requests from the same client IP.
+                auth_limit, auth_window = current_app.config.get("API_AUTH_RATE_PER_IP", (30, 60))
+                if not limiter.allow(f"api:auth:{request.remote_addr}", auth_limit, auth_window):
+                    return jsonify({"success": False, "message": "请求过于频繁，请稍后再试"}), 429
                 audit("api_auth_failed", f"无效或缺失 Token（IP {request.remote_addr}）",
                       ip=request.remote_addr)
                 return jsonify({"success": False, "message": "API Token 无效或已停用"}), 401
@@ -268,6 +264,12 @@ def knowledge_search():
     if _api_rate_limited("API_KNOWLEDGE_RATE", _caller_display()):
         return jsonify({"success": False, "message": "调用过于频繁，请稍后再试"}), 429
 
+    from app.services.knowledge_search import paginate_search, validate_search_terms
+    try:
+        query_text, genus = validate_search_terms(request.args)
+    except ValueError as exc:
+        return jsonify(success=False, message=str(exc)), 400
+
     if APP_ROLE == "client":
         audit("api_knowledge_search",
               f"账号 {_caller_display()} 经本机API检索知识库 q={request.args.get('q', '')[:40]}",
@@ -278,16 +280,25 @@ def knowledge_search():
         )
 
     # ---- vendor：本地 BacDive 库 ----
-    from app.models import BacdiveRecord, BacdiveStrainMatch
-    from app.routes.strain_showcase import _search_candidates
+    from app.models import BacdiveRecord
+    from app.services.private_knowledge import (
+        batch_code_pagination, batch_reference_counts, batch_summary, local_batch_matches,
+        private_counts, private_search)
 
-    query_text = request.args.get("q", "").strip()
     domain = request.args.get("domain", "").strip()
     type_strain = request.args.get("type_strain", "").strip().lower()
-    genus = request.args.get("genus", "").strip()
     environment_only = request.args.get("environment_only") == "1"
     page = max(request.args.get("page", 1, type=int), 1)
     per_page = min(max(request.args.get("per_page", 24, type=int), 1), 100)
+
+    if environment_only:
+        payload = private_search(request.args)
+        audit("api_knowledge_search", f"私有资料检索 q={query_text[:40]} 命中 {payload['total']} 条",
+              username=_caller_display(), ip=request.remote_addr)
+        return jsonify(success=True, total=payload["total"], pages=payload["pages"],
+                       page=payload["page"], per_page=payload["per_page"], records=[],
+                       local_records=payload["records"], local_total=0,
+                       private_stats=payload["private_stats"], private_kind=payload["kind"])
 
     query = BacdiveRecord.query
     if domain:
@@ -296,25 +307,23 @@ def knowledge_search():
         query = query.filter(BacdiveRecord.type_strain == type_strain)
     if genus:
         query = query.filter(BacdiveRecord.genus_name.like(f"%{genus}%"))
-    if environment_only:
-        query = query.join(BacdiveStrainMatch).distinct()
 
     query_without_search = query
-    pagination = None
-    if query_text:
-        for candidate in _search_candidates(query_without_search, query_text):
-            pagination = candidate.order_by(BacdiveRecord.bacdive_id.asc()).paginate(
-                page=page, per_page=per_page, error_out=False
-            )
-            if pagination.total:
-                break
+    batch_page = batch_code_pagination(request.args, per_page)
+    pagination = batch_page
+    if batch_page is None and query_text:
+        pagination = paginate_search(query_without_search, query_text, page, per_page)
     if pagination is None:
         pagination = query_without_search.order_by(
             BacdiveRecord.bacdive_id.asc()
         ).paginate(page=page, per_page=per_page, error_out=False)
 
+    public_records = pagination.items if batch_page is None else []
+    batch_counts = batch_reference_counts([r.species_name for r in public_records])
+    local_items = ([batch_summary(batch) for batch in batch_page.items]
+                   if batch_page is not None else local_batch_matches(request.args))
     records = []
-    for record in pagination.items:
+    for record in public_records:
         description = (record.description or "").strip()
         records.append({
             "record_id": record.id,
@@ -329,6 +338,7 @@ def knowledge_search():
             "strain_designation": record.strain_designation or "",
             "type_strain": record.type_strain or "",
             "description_short": description[:200],
+            "private_batch_count": batch_counts.get(record.species_name, 0),
         })
 
     audit(
@@ -344,6 +354,10 @@ def knowledge_search():
         "page": page,
         "per_page": per_page,
         "records": records,
+        "local_records": local_items if batch_page is not None or page == 1 else [],
+        "local_total": 0 if batch_page is not None else len(local_items),
+        "private_stats": private_counts(),
+        "private_kind": "all",
     })
 
 
@@ -367,6 +381,7 @@ def knowledge_detail(record_id):
         _find_silva_sequences,
         _parse_json_text,
     )
+    from app.services.private_knowledge import related_batches, legacy_summary
 
     record = BacdiveRecord.query.filter_by(id=record_id).first()
     if not record:
@@ -427,5 +442,63 @@ def knowledge_detail(record_id):
             "taxonomy": [list(item) for item in taxonomy],
             "data_sections": [list(item) for item in data_sections],
             "silva_sequences": silva,
+            "culture_batches": related_batches(record.species_name),
+            "environment_strains": [legacy_summary(m.strain) for m in record.environment_matches
+                                    if m.strain and m.strain.is_active],
         },
     })
+
+
+@remote_api_bp.route("/knowledge/private/search")
+@require_api_token(scope="knowledge_search")
+def knowledge_private_search():
+    if _api_rate_limited("API_KNOWLEDGE_RATE", _caller_display()):
+        return jsonify(success=False, message="调用过于频繁，请稍后再试"), 429
+    from app.services.knowledge_search import validate_search_terms
+    try:
+        validate_search_terms(request.args)
+    except ValueError as exc:
+        return jsonify(success=False, message=str(exc)), 400
+    if APP_ROLE == "client":
+        return _forward_request("/api/v1/knowledge/private/search", params=dict(request.args))
+    from app.services.private_knowledge import private_search
+    payload = private_search(request.args)
+    audit("api_knowledge_search", f"私有资料检索 q={request.args.get('q', '')[:40]}",
+          username=_caller_display(), ip=request.remote_addr)
+    return jsonify(payload)
+
+
+@remote_api_bp.route("/knowledge/private/batches/<int:batch_id>")
+@require_api_token(scope="knowledge_detail")
+def knowledge_batch_detail(batch_id):
+    if _api_rate_limited("API_KNOWLEDGE_RATE", _caller_display()):
+        return jsonify(success=False, message="调用过于频繁，请稍后再试"), 429
+    if APP_ROLE == "client":
+        return _forward_request(f"/api/v1/knowledge/private/batches/{batch_id}", params=dict(request.args))
+    from app.services.private_knowledge import batch_detail_payload
+    payload = batch_detail_payload(batch_id, request.args)
+    audit("api_knowledge_detail", f"查看私有培养资料 #{batch_id}", username=_caller_display(), ip=request.remote_addr)
+    return jsonify(payload)
+
+
+@remote_api_bp.route("/knowledge/private/strains/<int:strain_id>")
+@require_api_token(scope="knowledge_detail")
+def knowledge_private_strain(strain_id):
+    if _api_rate_limited("API_KNOWLEDGE_RATE", _caller_display()):
+        return jsonify(success=False, message="调用过于频繁，请稍后再试"), 429
+    if APP_ROLE == "client":
+        return _forward_request(f"/api/v1/knowledge/private/strains/{strain_id}", params=dict(request.args))
+    from app.services.private_knowledge import legacy_detail_payload
+    payload = legacy_detail_payload(strain_id)
+    audit("api_knowledge_detail", f"查看私有菌株 #{strain_id}", username=_caller_display(), ip=request.remote_addr)
+    return jsonify(payload)
+
+
+@remote_api_bp.route("/knowledge/private/images/<int:image_id>")
+@require_api_token(scope="knowledge_detail")
+def knowledge_private_image(image_id):
+    if _api_rate_limited("API_KNOWLEDGE_MEDIA_RATE", _caller_display()):
+        return jsonify(success=False, message="调用过于频繁，请稍后再试"), 429
+    from app.services.private_knowledge import proxy_image, serve_image
+    return (proxy_image if APP_ROLE == "client" else serve_image)(
+        image_id, request.args.get("thumbnail") == "1")
