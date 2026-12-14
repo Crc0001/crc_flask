@@ -15,6 +15,7 @@ from flask import Blueprint, current_app, g, jsonify, request
 
 from app.config import APP_ROLE, _parse_vendor_tokens
 from app.models.user import User, audit
+from app.services.knowledge_search import validate_search_terms
 from app.services.rate_limit import limiter
 from app.services.upload_guard import validate_image_upload
 
@@ -264,7 +265,6 @@ def knowledge_search():
     if _api_rate_limited("API_KNOWLEDGE_RATE", _caller_display()):
         return jsonify({"success": False, "message": "调用过于频繁，请稍后再试"}), 429
 
-    from app.services.knowledge_search import paginate_search, validate_search_terms
     try:
         query_text, genus = validate_search_terms(request.args)
     except ValueError as exc:
@@ -279,51 +279,14 @@ def knowledge_search():
             params={k: v for k, v in request.args.items()},
         )
 
-    # ---- vendor：本地 BacDive 库 ----
-    from app.models import BacdiveRecord
-    from app.services.private_knowledge import (
-        batch_code_pagination, batch_reference_counts, batch_summary, local_batch_matches,
-        private_counts, private_search)
+    from app.services.knowledge_catalog import search_catalog
+    from app.services.private_knowledge import page_number
 
-    domain = request.args.get("domain", "").strip()
-    type_strain = request.args.get("type_strain", "").strip().lower()
-    environment_only = request.args.get("environment_only") == "1"
-    page = max(request.args.get("page", 1, type=int), 1)
-    per_page = min(max(request.args.get("per_page", 24, type=int), 1), 100)
-
-    if environment_only:
-        payload = private_search(request.args)
-        audit("api_knowledge_search", f"私有资料检索 q={query_text[:40]} 命中 {payload['total']} 条",
-              username=_caller_display(), ip=request.remote_addr)
-        return jsonify(success=True, total=payload["total"], pages=payload["pages"],
-                       page=payload["page"], per_page=payload["per_page"], records=[],
-                       local_records=payload["records"], local_total=0,
-                       private_stats=payload["private_stats"], private_kind=payload["kind"])
-
-    query = BacdiveRecord.query
-    if domain:
-        query = query.filter(BacdiveRecord.domain_name == domain)
-    if type_strain in {"yes", "no"}:
-        query = query.filter(BacdiveRecord.type_strain == type_strain)
-    if genus:
-        query = query.filter(BacdiveRecord.genus_name.like(f"%{genus}%"))
-
-    query_without_search = query
-    batch_page = batch_code_pagination(request.args, per_page)
-    pagination = batch_page
-    if batch_page is None and query_text:
-        pagination = paginate_search(query_without_search, query_text, page, per_page)
-    if pagination is None:
-        pagination = query_without_search.order_by(
-            BacdiveRecord.bacdive_id.asc()
-        ).paginate(page=page, per_page=per_page, error_out=False)
-
-    public_records = pagination.items if batch_page is None else []
-    batch_counts = batch_reference_counts([r.species_name for r in public_records])
-    local_items = ([batch_summary(batch) for batch in batch_page.items]
-                   if batch_page is not None else local_batch_matches(request.args))
+    per_page = page_number(request.args, "per_page", 24, 100)
+    result = search_catalog(request.args, query_text, genus, per_page=per_page)
+    pagination = result.pagination
     records = []
-    for record in public_records:
+    for record in result.records:
         description = (record.description or "").strip()
         records.append({
             "record_id": record.id,
@@ -338,26 +301,23 @@ def knowledge_search():
             "strain_designation": record.strain_designation or "",
             "type_strain": record.type_strain or "",
             "description_short": description[:200],
-            "private_batch_count": batch_counts.get(record.species_name, 0),
+            "private_batch_count": result.batch_counts.get(record.species_name, 0),
         })
 
-    audit(
-        "api_knowledge_search",
-        f"客户端[{_caller_display()}] 检索知识库 q={query_text[:40]} 命中 {pagination.total} 条",
-        username=_caller_display(),
-        ip=request.remote_addr,
-    )
+    source = "私有资料检索" if result.filters["environment_only"] else f"客户端[{_caller_display()}] 检索知识库"
+    audit("api_knowledge_search", f"{source} q={query_text[:40]} 命中 {pagination.total} 条",
+          username=_caller_display(), ip=request.remote_addr)
     return jsonify({
         "success": True,
         "total": pagination.total,
         "pages": pagination.pages or 1,
-        "page": page,
-        "per_page": per_page,
+        "page": pagination.page,
+        "per_page": pagination.per_page,
         "records": records,
-        "local_records": local_items if batch_page is not None or page == 1 else [],
-        "local_total": 0 if batch_page is not None else len(local_items),
-        "private_stats": private_counts(),
-        "private_kind": "all",
+        "local_records": result.local_records,
+        "local_total": result.local_total,
+        "private_stats": result.private_stats,
+        "private_kind": result.filters["private_kind"],
     })
 
 
@@ -376,40 +336,17 @@ def knowledge_detail(record_id):
 
     # ---- vendor：本地 BacDive 库 ----
     from app.models import BacdiveRecord
-    from app.routes.strain_showcase import (
-        _clean_json,
-        _find_silva_sequences,
-        _parse_json_text,
-    )
+    from app.services.knowledge_catalog import find_silva_sequences, record_sections
     from app.services.private_knowledge import related_batches, legacy_summary
 
     record = BacdiveRecord.query.filter_by(id=record_id).first()
     if not record:
         return jsonify({"success": False, "message": "知识库记录不存在"}), 404
 
-    data_sections = [
-        ("培养基", _clean_json(record.culture_medium)),
-        ("培养温度", _clean_json(record.culture_temp)),
-        ("培养 pH", _clean_json(record.culture_ph)),
-        ("形态学", _clean_json(record.morphology)),
-        ("生理与代谢", _clean_json(record.physiology)),
-        ("分离与环境信息", _clean_json(record.isolation_info)),
-        ("安全性", _clean_json(record.safety_info)),
-        ("序列信息", _clean_json(record.sequence_info)),
-        ("文献", _clean_json(record.literature_info)),
-    ]
-    taxonomy = [
-        ("域", record.domain_name),
-        ("门", record.phylum_name),
-        ("纲", record.class_name),
-        ("目", record.order_name),
-        ("科", record.family_name),
-        ("属", record.genus_name),
-        ("种", record.species_name),
-    ]
+    sections = record_sections(record)
     silva = []
     try:
-        for seq in _find_silva_sequences(record):
+        for seq in find_silva_sequences(record):
             silva.append({
                 "organism_name": seq.organism_name or "",
                 "accession": seq.accession or "",
@@ -438,9 +375,7 @@ def knowledge_detail(record_id):
             "type_strain": record.type_strain or "",
             "description": record.description or "",
             "keywords": record.keywords or "",
-            "strain_history": _parse_json_text(record.strain_history),
-            "taxonomy": [list(item) for item in taxonomy],
-            "data_sections": [list(item) for item in data_sections],
+            **sections,
             "silva_sequences": silva,
             "culture_batches": related_batches(record.species_name),
             "environment_strains": [legacy_summary(m.strain) for m in record.environment_matches
@@ -454,7 +389,6 @@ def knowledge_detail(record_id):
 def knowledge_private_search():
     if _api_rate_limited("API_KNOWLEDGE_RATE", _caller_display()):
         return jsonify(success=False, message="调用过于频繁，请稍后再试"), 429
-    from app.services.knowledge_search import validate_search_terms
     try:
         validate_search_terms(request.args)
     except ValueError as exc:

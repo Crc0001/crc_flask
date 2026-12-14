@@ -1,0 +1,28 @@
+{% extends "layout.html" %}
+{% block title %}{{ item.name }} - 菌种知识库{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{{ url_for('static', filename='css/strain_showcase.css') }}">{% endblock %}
+{% block content %}
+<main class="knowledge-page detail-page">
+    <a class="back-link" href="{{ url_for('strain_showcase.index') }}">返回知识库</a>
+    <header class="detail-header"><div class="detail-heading"><span class="local-badge">本地环境菌</span><h1>{{ item.name or item.scientific_name }}</h1><p class="scientific-name">{{ item.scientific_name }}</p></div><span>{{ item.source_code }}</span></header>
+    {% set research_selected = request.args.get('view') == 'research' %}
+    <section class="detail-band" id="local-evidence" data-batch-switch data-record-key="strain-{{ item.id }}" data-force-batch-tab="{{ 'research' if research_selected else ('legacy' if request.args.get('view') == 'legacy' else '') }}"><h2>环境菌增强资料</h2>
+        {% if item.batches %}
+        <div class="batch-switch" role="tablist" aria-label="私有批次资料">
+            <button type="button" role="tab" id="legacy-batch-tab" data-batch-tab="legacy" aria-controls="legacy-batch-panel" aria-selected="{{ 'false' if research_selected else 'true' }}" tabindex="{{ '-1' if research_selected else '0' }}">既有批次 <span>1</span></button>
+            <button type="button" role="tab" id="research-batch-tab" data-batch-tab="research" aria-controls="research-batch-panel" aria-selected="{{ 'true' if research_selected else 'false' }}" tabindex="{{ '0' if research_selected else '-1' }}">研究批次 <span>{{ item.batches|length }}</span></button>
+        </div>
+        {% endif %}
+        <div id="legacy-batch-panel" data-batch-panel="legacy" role="tabpanel" {% if item.batches %}aria-labelledby="legacy-batch-tab"{% endif %} {% if item.batches and research_selected %}hidden{% endif %}>
+        <p class="observation-text">{{ item.summary or '暂无资料说明' }}</p>
+        <dl class="local-facts"><div><dt>来源</dt><dd>{{ item.sources|select|join('、') or '-' }}</dd></div><div><dt>培养基</dt><dd>{{ item.media|join('、') or '-' }}</dd></div></dl>
+        <table class="private-results"><tbody>{% for obs in item.morphology %}<tr><th>{{ obs.label }}</th><td>{{ obs.value }}</td></tr>{% endfor %}</tbody></table>
+        {% for sequence in item.sequences %}<details class="culture-section"><summary>16S 序列 {{ loop.index }}</summary><pre class="private-sequence">{{ sequence }}</pre></details>{% endfor %}
+        </div>
+        {% if item.batches %}<div id="research-batch-panel" data-batch-panel="research" role="tabpanel" aria-labelledby="research-batch-tab" {% if not research_selected %}hidden{% endif %}>
+            {% set culture_batches = item.batches %}{% include 'strain_showcase/culture_evidence.html' %}
+        </div>{% endif %}
+    </section>
+</main>
+{% endblock %}
+{% block extra_js %}<script src="{{ url_for('static', filename='js/strain_showcase.js') }}"></script>{% endblock %}

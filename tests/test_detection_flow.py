@@ -399,6 +399,7 @@ class TestOrbDetectWeb:
         assert resp.status_code == 200
         assert resp.get_json()["success"] is False
 
+    @pytest.mark.inference
     def test_detect_returns_candidates(self, super_client, tiny_image):
         """上传真实图片走完整识别管线，返回网页所需全部字段。"""
         resp = super_client.post("/api/orb_detect", data=multipart_image(tiny_image))
@@ -415,6 +416,7 @@ class TestOrbDetectWeb:
         assert data["result_image_url"].startswith("/static/results/")
         assert "plate_crop" in data and "image_selection" in data
 
+    @pytest.mark.inference
     def test_detect_writes_detect_submit_log(self, app, super_client, tiny_image):
         from app.models.user import AuditLog
         super_client.post("/api/orb_detect", data=multipart_image(tiny_image))

@@ -3,6 +3,7 @@ __pycache__/
 *.py[cod]
 *$py.class
 .pytest_cache/
+/pytest-of-*/
 .mypy_cache/
 .ruff_cache/
 .coverage
@@ -17,8 +18,8 @@ env/
 .env
 .env.*
 !.env.example
-instance/
-!instance/config.example.py
+**/instance/*
+!/instance/config.example.py
 *.db
 *.sqlite
 *.sqlite3
@@ -26,6 +27,7 @@ instance/
 # IDE and operating-system files
 .idea/
 .vscode/
+/.claude/settings.local.json
 .DS_Store
 Thumbs.db
 Desktop.ini
@@ -35,6 +37,8 @@ Desktop.ini
 *.pid
 
 # Flask runtime uploads and generated results
+/uploads/
+/runs/
 app/static/uploads/
 app/static/results/
 app/static/maldi_uploads/
@@ -57,8 +61,16 @@ HwishAI/model/labels.npy
 HwishAI/model/image_paths.json
 HwishAI/model/paths.json
 
-# Unrelated local scratch script
+# Local scratch files and work notes
 /11.py
+/work/
+/task_plan.md
+/findings.md
+/progress.md
+
+# Local Word copies with screenshots. Keep the Markdown manual in Git.
+/使用说明书.docx
+/AI智能微生物管理系统_使用说明书v1.1.docx
 
 # 本地工具（ngrok 等不入库）
 tools/

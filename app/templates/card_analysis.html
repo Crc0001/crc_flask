@@ -1,0 +1,44 @@
+{% extends "layout.html" %}
+{% block title %}耐药基因分析 · CARD{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{{ url_for('static', filename='css/card_analysis.css') }}">{% endblock %}
+{% block content %}
+<section class="card-page">
+  <header class="card-header"><div><h1>耐药基因分析 <span>CARD</span></h1><p>查询耐药参考基因，核对序列中的已知突变位点。</p></div><span class="card-badge" id="card-version">正在读取数据库…</span></header>
+  <div id="card-stats" class="card-stats" aria-live="polite"></div>
+  <div class="card-tabs" role="tablist" aria-label="CARD 功能">
+    <button id="tab-analysis" role="tab" aria-selected="true" aria-controls="panel-analysis" class="active">序列分析</button>
+    <button id="tab-knowledge" role="tab" aria-selected="false" aria-controls="panel-knowledge">耐药知识库</button>
+  </div>
+  <section id="panel-analysis" role="tabpanel" aria-labelledby="tab-analysis" class="card-panel">
+    <div class="card-section-heading"><h2>输入目标基因序列</h2><button id="card-example" class="card-secondary">载入 NDM-1 示例</button></div>
+    <p class="card-muted">每次一条 FASTA 或纯序列；DNA 最多 6,000 nt，蛋白最多 2,000 aa。支持核苷酸和蛋白参考位点核对。</p>
+    <label class="card-label" for="card-sequence">DNA / 蛋白序列</label>
+    <textarea id="card-sequence" rows="8" spellcheck="false" placeholder=">sample_gene&#10;在这里粘贴序列…"></textarea>
+    <div class="card-actions"><label class="card-file">选择 FASTA / TXT 文件 <input id="card-file" type="file" accept=".fasta,.fa,.fna,.faa,.txt"></label><button id="card-analyze" class="card-primary">开始分析</button><button id="card-export" class="card-secondary" disabled>导出分析 JSON</button></div>
+    <p id="card-analysis-status" class="card-status" role="status"></p>
+    <div class="card-note">结果采用参考序列近似比对，不使用官方 RGI 分级。未匹配到已知位点不等于药物敏感；组合突变需所有已列出组分均匹配，移码需人工核对。</div>
+    <div id="card-analysis-results"></div>
+  </section>
+  <section id="panel-knowledge" role="tabpanel" aria-labelledby="tab-knowledge" class="card-panel" hidden>
+    <h2>检索参考基因与已知位点</h2>
+    <form id="card-search-form">
+      <div class="card-filter-grid">
+        <label>查询范围<select id="card-mode" name="mode"><option value="genes">参考基因</option><option value="mutations">已知耐药位点</option></select></label>
+        <label>关键词<input name="q" placeholder="基因、ARO 或药物类别" maxlength="200"></label>
+        <label>来源菌种<input name="strain" placeholder="如 Klebsiella pneumoniae" maxlength="200"></label>
+        <label>基因名称<input name="gene" placeholder="如 gyrA / NDM-1" maxlength="200"></label>
+        <label>ARO 编号<input name="aro" placeholder="如 ARO:3000589" maxlength="32"></label>
+        <label>模型类型<select name="model_type"><option value="">全部模型</option><option>protein homolog model</option><option>protein variant model</option><option>rRNA gene variant model</option><option>protein overexpression model</option></select></label>
+        <label class="card-mutation-filter" hidden>突变描述<input name="mutation" placeholder="如 S83L" maxlength="200"></label>
+        <label class="card-mutation-filter" hidden>位点位置<input name="point" type="number" min="1" max="1000000" placeholder="如 83"></label>
+      </div>
+      <div class="card-actions"><button type="submit" class="card-primary">查询</button><button type="reset" class="card-secondary">重置</button><button type="button" id="card-csv" class="card-secondary" disabled>导出本页 CSV</button></div>
+    </form>
+    <p id="card-search-status" class="card-status" role="status"></p>
+    <div id="card-knowledge-results"></div>
+    <div class="card-pagination"><button id="card-prev" class="card-secondary" disabled>上一页</button><span id="card-page-number"></span><button id="card-next" class="card-secondary" disabled>下一页</button></div>
+  </section>
+  <dialog id="card-detail"><div class="card-section-heading"><h2 id="card-detail-title">基因详情</h2><button id="card-detail-close" class="card-secondary">关闭</button></div><div id="card-detail-body"></div></dialog>
+</section>
+{% endblock %}
+{% block extra_js %}<script src="{{ url_for('static', filename='js/card_analysis.js') }}"></script>{% endblock %}

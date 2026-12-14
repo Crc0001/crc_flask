@@ -46,7 +46,7 @@ def _safe_next(target):
     """只允许站内相对路径跳转，防开放重定向。
 
     同时拒绝含反斜杠的值（浏览器会把路径中的 \\ 归一化为 /，
-    `/\evil.com` 会变成协议相对跳转）。
+    `/\\evil.com` 会变成协议相对跳转）。
     """
     if not target:
         return None

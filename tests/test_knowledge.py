@@ -49,6 +49,81 @@ class TestShowcasePages:
         assert super_client.get("/strain_showcase/999999999").status_code == 404
 
 
+@VENDOR_ONLY
+def test_page_and_api_share_filters_and_detail_fields(app, super_client, search_records):
+    from app.extensions import db
+    from app.models import BacdiveRecord
+    from conftest import VENDOR_TOKEN
+
+    with app.app_context():
+        row = db.session.get(BacdiveRecord, search_records[0])
+        row.domain_name = "QA-domain"
+        row.type_strain = "yes"
+        row.family_name = "QA-family"
+        row.strain_history = '{"note": "QA-history"}'
+        row.literature_info = {"source": "QA-reference"}
+        row.isolation_info = {}
+        db.session.commit()
+
+    headers = {"Authorization": f"Bearer {VENDOR_TOKEN}"}
+    query = {"q": "QA", "domain": "QA-domain", "type_strain": "YES"}
+    page = super_client.get("/strain_showcase/", query_string=query)
+    api = super_client.get("/api/v1/knowledge/search", query_string=query, headers=headers)
+    assert page.status_code == api.status_code == 200
+    html = page.get_data(as_text=True)
+    assert "QA species_1234" in html and "QA speciesX1234" not in html
+    assert [row["record_id"] for row in api.json["records"]] == [search_records[0]]
+    assert api.json["total"] == 1 and api.json["local_total"] == 0
+
+    page = super_client.get(f"/strain_showcase/{search_records[0]}")
+    api = super_client.get(f"/api/v1/knowledge/{search_records[0]}", headers=headers)
+    assert page.status_code == api.status_code == 200
+    html = page.get_data(as_text=True)
+    record = api.json["record"]
+    assert dict(record["taxonomy"])["科"] == "QA-family"
+    assert record["strain_history"] == {"note": "QA-history"}
+    assert dict(record["data_sections"])["文献"] == {"source": "QA-reference"}
+    assert dict(record["data_sections"])["分离与环境信息"] is None
+    assert all(value in html for value in ("QA-family", "QA-history", "QA-reference"))
+
+
+@VENDOR_ONLY
+@pytest.mark.parametrize("query,kind", [({"environment_only": "1", "private_kind": "batch"}, "batch"),
+                                         ({"q": "HSM998877"}, "all")])
+def test_catalog_distinguishes_batch_and_private_pagination(app, super_client, query, kind):
+    from app.extensions import db
+    from app.models import CultureBatch
+    from conftest import VENDOR_TOKEN
+
+    with app.app_context():
+        rows = [CultureBatch(
+            import_key=f"qa-pagination-{i}", collection="QA", source_code=f"HSM998877{i}",
+            name=f"QA-entry-{i}", scientific_name="QA", identity_status="unresolved",
+            source_file="qa", source_sha256="0" * 64, source_rows=[], review_notes=[],
+        ) for i in range(2)]
+        db.session.add_all(rows)
+        db.session.commit()
+        ids = [row.id for row in rows]
+    try:
+        params = {**query, "per_page": "1"}
+        page = super_client.get("/strain_showcase/", query_string=params)
+        assert page.status_code == 200
+        assert all(f"QA-entry-{i}" in page.get_data(as_text=True) for i in range(2))
+        response = super_client.get("/api/v1/knowledge/search", query_string={**params, "page": "2"},
+                                    headers={"Authorization": f"Bearer {VENDOR_TOKEN}"})
+        assert response.status_code == 200
+        payload = response.get_json()
+        assert payload["private_kind"] == kind
+        assert payload["total"] == payload["pages"] == payload["page"] == 2
+        assert payload["per_page"] == 1 and payload["local_total"] == 0
+        assert payload["records"] == []
+        assert [row["id"] for row in payload["local_records"]] == [ids[1]]
+    finally:
+        with app.app_context():
+            CultureBatch.query.filter(CultureBatch.id.in_(ids)).delete(synchronize_session=False)
+            db.session.commit()
+
+
 class TestSearchLimits:
     @pytest.mark.parametrize("query", ("x" * 101, "x" * 150, "芽" * 101))
     @pytest.mark.parametrize("private", (False, True))
@@ -67,6 +142,7 @@ class TestSearchLimits:
         assert response.status_code == 400
         assert "属名最多支持 100 个字符" in response.get_data(as_text=True)
 
+    @pytest.mark.client
     def test_client_invalid_input_never_calls_upstream(self, app, super_client, monkeypatch):
         if app.config["APP_ROLE"] != "client":
             pytest.skip("client page proxy only")
@@ -78,6 +154,7 @@ class TestSearchLimits:
         monkeypatch.setattr(strain_showcase, "_knowledge_api", unexpected_upstream)
         assert super_client.get("/strain_showcase/", query_string={"q": "x" * 101}).status_code == 400
 
+    @pytest.mark.client
     def test_client_api_validates_before_forwarding(self, app, client, temp_operator, monkeypatch):
         if app.config["APP_ROLE"] != "client":
             pytest.skip("client API proxy only")
@@ -105,26 +182,6 @@ class TestSearchLimits:
         assert forwarded == []
         assert client.get("/api/v1/knowledge/search", query_string={"q": "x" * 100}, headers=headers).status_code == 200
         assert forwarded == ["/api/v1/knowledge/search"]
-
-
-@pytest.fixture
-def search_records(app):
-    from app.extensions import db
-    from app.models import BacdiveRecord
-
-    with app.app_context():
-        rows = [
-            BacdiveRecord(bacdive_id=90001, species_name="QA species_1234", species_name_zh="芽孢测试甲", raw_json={}),
-            BacdiveRecord(bacdive_id=90002, species_name="QA speciesX1234", raw_json={}),
-            BacdiveRecord(bacdive_id=90003, species_name="QA 50% isolate", description="path\\literal", raw_json={}),
-        ]
-        db.session.add_all(rows)
-        db.session.commit()
-        ids = [row.id for row in rows]
-    yield ids
-    with app.app_context():
-        BacdiveRecord.query.filter(BacdiveRecord.id.in_(ids)).delete(synchronize_session=False)
-        db.session.commit()
 
 
 class TestSearchFallback:

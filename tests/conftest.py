@@ -29,7 +29,7 @@ os.environ.setdefault(
 # client 测试默认不配置上游（代理应返回"未配置"错误）
 os.environ.setdefault("HWISHAI_API_BASE_URL", "")
 os.environ.setdefault("HWISHAI_API_TOKEN", "")
-# 引导账号初始密码显式提供（安全策略：缺失时拒绝自动创建，见 app/__init__.py）
+# 引导账号初始密码显式提供（安全策略：缺失时拒绝自动创建，见 app/bootstrap.py）
 os.environ.setdefault("BOOTSTRAP_SUPERADMIN_PASSWORD", "TestBootstrap123")
 os.environ.setdefault("BOOTSTRAP_ADMIN_PASSWORD", "TestBootstrap123")
 
@@ -47,10 +47,6 @@ VENDOR_TOKEN = "test-token-123"
 IS_VENDOR = os.environ["HWISHAI_APP_ROLE"] == "vendor"
 
 MISSING_OR_WRONG = "用户名或密码错误"
-
-
-def pytest_configure(config):
-    config.addinivalue_line("markers", "client: 仅 client 模式运行的用例")
 
 
 @pytest.fixture(scope="session")
@@ -223,6 +219,25 @@ def restore_permissions(app):
     with app.app_context():
         for role, permissions in previous.items():
             set_role_permissions(role, permissions)
+        db.session.commit()
+
+
+@pytest.fixture
+def search_records(app):
+    from app.models import BacdiveRecord
+
+    with app.app_context():
+        rows = [
+            BacdiveRecord(bacdive_id=90001, species_name="QA species_1234", species_name_zh="芽孢测试甲", raw_json={}),
+            BacdiveRecord(bacdive_id=90002, species_name="QA speciesX1234", raw_json={}),
+            BacdiveRecord(bacdive_id=90003, species_name="QA 50% isolate", description="path\\literal", raw_json={}),
+        ]
+        db.session.add_all(rows)
+        db.session.commit()
+        ids = [row.id for row in rows]
+    yield ids
+    with app.app_context():
+        BacdiveRecord.query.filter(BacdiveRecord.id.in_(ids)).delete(synchronize_session=False)
         db.session.commit()
 
 

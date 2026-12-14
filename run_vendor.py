@@ -10,37 +10,12 @@
 必须由 instance\\config.py（或环境变量）显式提供。
 """
 import os
-import sys
 
 os.environ.setdefault("HWISHAI_APP_ROLE", "vendor")
 
-from waitress import serve
+from app.server import create_production_app, serve_production
 
-from app import create_app
-from app.config import Config
-from app.services.connection_guard import create_guarded_server
-
-app = create_app()
-
-
-def _check_production_config():
-    problems = []
-    if not Config.SECRET_KEY_EXPLICIT:
-        problems.append("SECRET_KEY 未显式配置（会话密钥不可随机兜底）")
-    if not Config.SQLALCHEMY_DATABASE_URI_EXPLICIT:
-        problems.append("SQLALCHEMY_DATABASE_URI 未显式配置（数据库连接）")
-    if problems:
-        print("[ERROR] 生产配置不完整，拒绝启动：", flush=True)
-        for problem in problems:
-            print(f"  - {problem}", flush=True)
-        print("请在 instance\\config.py 配置 SECRET_KEY 与 SQLALCHEMY_DATABASE_URI 后再启动。",
-              flush=True)
-        sys.exit(1)
-
+app = create_production_app("vendor")
 
 if __name__ == "__main__":
-    _check_production_config()
-    host = app.config.get("SERVER_HOST", "127.0.0.1")
-    port = int(os.environ.get("SERVER_PORT") or app.config.get("SERVER_PORT", 8355))
-    print(f"[HwishAI] vendor 服务启动: http://{host}:{port}", flush=True)
-    serve(app, host=host, port=port, threads=4, _server=create_guarded_server)
+    serve_production(app)

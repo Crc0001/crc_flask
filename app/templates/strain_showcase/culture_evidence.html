@@ -1,0 +1,84 @@
+{% for batch in culture_batches %}
+<article class="environment-record culture-record" id="culture-batch-{{ batch.id }}">
+    <header class="environment-record-header">
+        <div><span class="local-record-label">私有培养资料</span><h3>{{ batch.name }}</h3>
+            <p class="scientific-name">{{ batch.scientific_name }}</p>
+            <p class="culture-identity">本批培养 · 培养人：{{ batch.operator or 'NaN' }} · 接种时间：{{ batch.inoculated_at|replace('T',' ') if batch.inoculated_at else 'NaN' }}</p>
+            <p class="culture-identity">采集来源：{{ batch.collection_source.value if batch.collection_source else 'NaN' }}</p>
+        </div><span class="strain-code">{{ batch.source_code }}</span>
+    </header>
+    <div class="environment-overview culture-overview">
+        <div class="culture-visual">
+            {% if batch.images %}{% set main_image = batch.images[0] %}
+            <figure class="culture-main-image">
+                <a class="culture-main-link" href="{{ main_image.url }}" target="_blank" rel="noopener"><img class="culture-main-preview" loading="lazy" src="{{ main_image.thumbnail_url }}" alt="{{ batch.name }} {{ main_image.label }} 代表图"></a>
+                <figcaption class="culture-main-caption">{{ main_image.label }} 代表图</figcaption>
+            </figure>
+            <div class="culture-image-card">
+                <h4>培养基与染色图</h4>
+                <div class="culture-image-options">{% for image in batch.images %}
+                    <button type="button" data-culture-image data-preview="{{ image.thumbnail_url }}" data-original="{{ image.url }}" data-label="{{ image.label }}" aria-pressed="{{ 'true' if loop.first else 'false' }}" aria-label="查看{{ image.label }}代表图">
+                        <img loading="lazy" src="{{ image.thumbnail_url }}" alt="{{ image.label }}代表图"><span>{{ image.label }}</span>
+                    </button>
+                {% endfor %}</div>
+                <p>每种培养基和染色各保留一张代表图，点击切换主图。</p>
+            </div>
+            {% else %}<div class="environment-image-empty">暂无代表图</div>{% endif %}
+        </div>
+        <div class="environment-profile culture-observations">
+            {% for section in batch.sections %}
+                {% if section.key == 'biochemical' %}
+                <h4>生化与染色结果</h4><dl class="culture-biochemical">{% for obs in section.records %}<div><dt>{{ obs.label }}</dt><dd>{{ obs.raw_value }}{% if obs.result == '原文待确认' %}<small>原始记录</small>{% endif %}</dd></div>{% endfor %}</dl>
+                {% elif section.key == 'morphology' %}
+                <details class="culture-section"><summary>菌落形态观察</summary>{% for obs in section.records %}<div class="culture-morphology"><strong>{{ obs.label }}</strong><p>{{ obs.raw_value }}</p></div>{% endfor %}</details>
+                {% elif section.key == 'disinfectant' %}
+                <details class="culture-section" open><summary>消毒剂实验结果</summary>
+                    <table class="private-results"><thead><tr><th>项目</th><th>原始记录</th><th>原表判定</th></tr></thead><tbody>
+                    {% for obs in section.records %}<tr><th>{{ obs.label }}<small>{{ obs.conditions.concentration }}</small></th><td>{{ obs.raw_value }}<small>{{ obs.result }}</small></td><td>{{ obs.original_interpretation }}
+                        {% if obs.conditions.rule_original %}<details class="disinfectant-rule"><summary>判定依据</summary><dl>{% for label in ['低敏感', '中敏感', '高敏感', '依据'] if obs.conditions.rule_original.get(label) %}<dt>{{ label }}</dt><dd>{{ obs.conditions.rule_original[label] }}</dd>{% endfor %}</dl><small>原表依据，适用性待核验</small></details>{% else %}<small>NaN</small>{% endif %}
+                    </td></tr>{% endfor %}
+                    </tbody></table>
+                    {% if section.records %}<details class="culture-protocol"><summary>实验条件与记录说明</summary><p class="observation-text">{{ section.records[0].conditions.protocol_confirmed or section.records[0].conditions.protocol_original }}</p>
+                        {% for obs in section.records if obs.conditions.na_definition %}<p>{{ obs.label }}：{{ obs.conditions.na_definition }}。原值 {{ obs.raw_value }} 保留，未换算为数值直径。</p>{% endfor %}
+                    </details>{% endif %}
+                </details>
+                {% endif %}
+            {% endfor %}
+            <details class="culture-section"><summary>培养条件与来源</summary>
+                <dl class="local-facts"><div><dt>培养人</dt><dd>{{ batch.operator or 'NaN' }}</dd></div><div><dt>接种时间</dt><dd>{{ batch.inoculated_at|replace('T',' ') if batch.inoculated_at else 'NaN' }}</dd></div>
+                {% for medium in ['TSA', 'CBA'] %}{% set condition = (batch.culture_conditions or {}).get(medium) or {} %}<div><dt>{{ medium }}</dt><dd>温度：{{ condition.temperature or 'NaN' }} · 培养时长：{{ condition.duration or 'NaN' }}</dd></div>{% endfor %}
+                <div><dt>实验资料来源</dt><dd>{{ batch.source_file }}</dd></div>
+                {% if batch.collection_source %}<div><dt>采集来源依据</dt><dd>{{ batch.collection_source.source_file }} · {{ batch.collection_source.source_sheet }}!{{ batch.collection_source.source_cell }}</dd></div>{% endif %}</dl>
+                {% if batch.review_notes %}<ul class="culture-review-notes">{% for note in batch.review_notes %}<li>{{ note }}</li>{% endfor %}</ul>{% endif %}
+            </details>
+        </div>
+    </div>
+    {% if batch.tof_images %}
+    <section class="culture-section culture-tof">
+        <h4>MALDI-TOF 谱图</h4>
+        {% for image in batch.tof_images %}<figure>
+            <a href="{{ image.url }}" target="_blank" rel="noopener"><img loading="lazy" src="{{ image.thumbnail_url }}" alt="{{ batch.source_code }} MALDI-TOF 谱图"></a>
+            <figcaption>{{ batch.source_code }} · {{ image.filename }} · <a href="{{ image.url }}" target="_blank" rel="noopener">查看原图</a></figcaption>
+        </figure>{% endfor %}
+    </section>
+    {% endif %}
+    <section class="culture-section culture-sequence">
+        <h4>本批 16S rRNA 序列</h4>
+        {% if batch.sequence_16s %}{% set sequence = batch.sequence_16s %}
+        <dl class="local-facts">
+            <div><dt>16S 鉴定学名（原表）</dt><dd>{{ sequence.scientific_name or 'NaN' }}</dd></div>
+            <div><dt>原表登录号</dt><dd>{{ sequence.reference_accession or 'NaN' }}</dd></div>
+            <div><dt>序列长度</dt><dd>{{ sequence.length }} bp</dd></div>
+            <div><dt>相似度</dt><dd>{% if sequence.similarity_percent is not none %}{{ '%.2f'|format(sequence.similarity_percent) }}%{% else %}{{ sequence.similarity_raw if sequence.similarity_raw is not none else 'NaN' }}（原表）{% endif %}</dd></div>
+        </dl>
+        {% if sequence.name_differs %}<p class="culture-sequence-note">16S 鉴定学名与原研究记录不同，两份结果分别保留。</p>{% endif %}
+        {% if sequence.length_differs %}<p class="culture-sequence-note">原表标注 {{ sequence.reported_length }} bp，实际序列为 {{ sequence.length }} bp；原始序列已保留。</p>{% endif %}
+        <details><summary>查看 16S 序列（{{ sequence.length }} bp）</summary>
+            <div class="sequence-toolbar"><span>{{ batch.source_code }} · 本批 16S</span><button type="button" class="copy-batch-sequence" data-batch-sequence-id="culture-sequence-{{ batch.id }}">复制序列</button></div>
+            <pre class="private-sequence" id="culture-sequence-{{ batch.id }}">{{ sequence.sequence }}</pre>
+        </details>
+        <p class="culture-identity">资料来源：{{ sequence.source_file }} · {{ sequence.source_sheet }}!{{ sequence.source_cell }}</p>
+        {% else %}<p class="culture-identity">NaN</p>{% endif %}
+    </section>
+</article>
+{% endfor %}

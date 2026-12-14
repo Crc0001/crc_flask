@@ -1,0 +1,166 @@
+{
+  "package": "lucide-static",
+  "version": "1.72.0",
+  "license": "ISC",
+  "registry_metadata": "https://registry.npmjs.org/lucide-static/1.72.0",
+  "tarball": "https://registry.npmjs.org/lucide-static/-/lucide-static-1.72.0.tgz",
+  "tarball_integrity": "sha512-QhdZ60O7Zcs/e8gw40uMfEn055xZTHBZoNi0xb+/1R2dTd0v4FXS46VL6rKSwC+V92tLBiqsAbCcijy7Wy4j4w==",
+  "repository": "https://github.com/lucide-icons/lucide",
+  "retrieved_on": "2026-11-12",
+  "icon_count": 30,
+  "rendering": "Official SVG child shapes embedded in the existing static Jinja macro; app wrapper keeps stroke-width 1.65.",
+  "template": "app/templates/_icons.html",
+  "template_sha256": "e7ba242d3271a47506cc3e74b77debe337f65c1d5a3ab876c7398d65d38e861d",
+  "icons": {
+    "home": {
+      "icon": "house",
+      "path": "package/icons/house.svg",
+      "sha256": "14b6af49c0f042f411cc10658e2013866d6c53b2e9ef5b70504f146a78e74712"
+    },
+    "scan": {
+      "icon": "scan-line",
+      "path": "package/icons/scan-line.svg",
+      "sha256": "927b63858519888cf1f25483ef291ba936787f4939bbb6c9ea345dd7d596aee6"
+    },
+    "database": {
+      "icon": "database",
+      "path": "package/icons/database.svg",
+      "sha256": "988b5879b98582a2080cb8e1cea0c48a7c8405adb0cc6701bafbefe6ab97c46b"
+    },
+    "book": {
+      "icon": "book-open",
+      "path": "package/icons/book-open.svg",
+      "sha256": "41fd1f02a63981ef617c32b9be05985f090c31ec972e56360676ac5142fd653b"
+    },
+    "chart": {
+      "icon": "chart-no-axes-combined",
+      "path": "package/icons/chart-no-axes-combined.svg",
+      "sha256": "05f34ad24c6f651aee06e1e8600012b1d3d483ec80ead3ecf23ab8a8f1c59fa5"
+    },
+    "dna": {
+      "icon": "dna",
+      "path": "package/icons/dna.svg",
+      "sha256": "c40c2838aa62d35f8eec3d779aa12db26d7b949a3dec234df91e32f14fa8ef5b"
+    },
+    "settings": {
+      "icon": "settings",
+      "path": "package/icons/settings.svg",
+      "sha256": "e56b3ad3c6c44b44974acf3b1047544602b12b1776cfd057df6b34623f2ea0d1"
+    },
+    "user": {
+      "icon": "user-round",
+      "path": "package/icons/user-round.svg",
+      "sha256": "f479c232809dec34ba17a2c977c9da48afaf8aded2373a49432f6270013fcb80"
+    },
+    "arrow-right": {
+      "icon": "arrow-right",
+      "path": "package/icons/arrow-right.svg",
+      "sha256": "0a257cdbac0b2908485a51c5fb67ad823e6058dbee880c99331a08219e4adfc9"
+    },
+    "arrow-up-right": {
+      "icon": "arrow-up-right",
+      "path": "package/icons/arrow-up-right.svg",
+      "sha256": "3c5285c21789f97f525d31cd57f722b1fa6fc2853b91d93835e7a82c76ff00e4"
+    },
+    "play": {
+      "icon": "play",
+      "path": "package/icons/play.svg",
+      "sha256": "dd00a3a2e883671b1467c49026d5fb65ffe7ab5fdb719a619cea3b6ee239b590"
+    },
+    "pause": {
+      "icon": "pause",
+      "path": "package/icons/pause.svg",
+      "sha256": "dcb22ad8885f23b416daabb47bceb71f736f94bdb3af40a02b2b3a4528f45792"
+    },
+    "shield": {
+      "icon": "shield-check",
+      "path": "package/icons/shield-check.svg",
+      "sha256": "9fbef9331626d336e4cbb74cb9af7d969fd77ed3c04d375ae4747f1cdc68825d"
+    },
+    "package": {
+      "icon": "package",
+      "path": "package/icons/package.svg",
+      "sha256": "11e53db22aaee9307f90d56f16c5b68b1dd9a80c718eab144d858e07d163a037"
+    },
+    "layers": {
+      "icon": "layers",
+      "path": "package/icons/layers.svg",
+      "sha256": "41c1fa29c97c4b13fe73a6b377897d59af4dcc1d57e6a2d234cc88848e86ee4f"
+    },
+    "focus": {
+      "icon": "focus",
+      "path": "package/icons/focus.svg",
+      "sha256": "ebec4e69c20e0ee590c2a37f1775fd4c21216be84f3fdddeee456c234a7ce6c3"
+    },
+    "image": {
+      "icon": "image",
+      "path": "package/icons/image.svg",
+      "sha256": "120e2f141244aead1b4442507a9a7f0d0906b2e32eeef948c4d8d0cdeb2b2d25"
+    },
+    "upload": {
+      "icon": "upload",
+      "path": "package/icons/upload.svg",
+      "sha256": "c9ce2cbf88784907ee5e852d5dc104144a42e8dcc33a3e40b96ecd44c4d3b0d9"
+    },
+    "activity": {
+      "icon": "activity",
+      "path": "package/icons/activity.svg",
+      "sha256": "5d10e08c96d414010d0d25fa054710c9ccf9988ce4df79b8ac74271ef8d820cb"
+    },
+    "file": {
+      "icon": "file-text",
+      "path": "package/icons/file-text.svg",
+      "sha256": "853bf47f5cc0fb20ba7d7ce08c41cf3a128375cb9e6b97ed467e7f52f4b0ca36"
+    },
+    "check": {
+      "icon": "check",
+      "path": "package/icons/check.svg",
+      "sha256": "f0279fd9e4a24b71079e2b6ec380f90066f930a60fe9404c29f269db09022c49"
+    },
+    "close": {
+      "icon": "x",
+      "path": "package/icons/x.svg",
+      "sha256": "5cb5cd86cb379d279707deb374dd2689e7bc1433dd2d329bcbc366fb3fb03da4"
+    },
+    "info": {
+      "icon": "info",
+      "path": "package/icons/info.svg",
+      "sha256": "b043f3f333da52200025c3a4123dbb897076fed1a18337c45db24e2db502352d"
+    },
+    "calendar": {
+      "icon": "calendar-days",
+      "path": "package/icons/calendar-days.svg",
+      "sha256": "88419c53825cffd6c21fcd197baed107be9f3fae2e24cff4c70e471af7d4ccdd"
+    },
+    "pin": {
+      "icon": "map-pin",
+      "path": "package/icons/map-pin.svg",
+      "sha256": "5833f58f7f354f0b7db3a8fc9e11468fcbd4ef71af8bff610ede57f0a92e537a"
+    },
+    "edit": {
+      "icon": "pencil",
+      "path": "package/icons/pencil.svg",
+      "sha256": "57009157f6d2f4b856a0bf268aa451db886a927495fa67e202aea1398f42f9bc"
+    },
+    "menu": {
+      "icon": "menu",
+      "path": "package/icons/menu.svg",
+      "sha256": "07bb596b5350636142ee0c764c242eea3503c5f771ca3891848b0e8cf74d0b26"
+    },
+    "logout": {
+      "icon": "log-out",
+      "path": "package/icons/log-out.svg",
+      "sha256": "6a8d03baabea72494546896050918b15cd920fc73461bb11ddcb406553a3f58d"
+    },
+    "key": {
+      "icon": "key-round",
+      "path": "package/icons/key-round.svg",
+      "sha256": "04aa3cd96c97666a23607deaf722fd8b235c4747f07a558bfd526554fa7d55eb"
+    },
+    "microscope": {
+      "icon": "microscope",
+      "path": "package/icons/microscope.svg",
+      "sha256": "f14a1c374fc1ac75957293c25800e056220425a1d33ef9e6708de92cca7449af"
+    }
+  }
+}

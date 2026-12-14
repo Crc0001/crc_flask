@@ -1,0 +1,3 @@
+# Keep the exact bytes recorded in the Motion and Lucide SHA-256 manifests.
+/app/static/vendor/motion/*.js text eol=lf
+/app/templates/_icons.html text eol=lf

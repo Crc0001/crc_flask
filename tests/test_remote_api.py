@@ -5,7 +5,6 @@ import os
 import pytest
 
 from conftest import VENDOR_TOKEN, multipart_image
-from test_knowledge import search_records  # shared isolated BacDive rows
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("HWISHAI_APP_ROLE") == "client",
@@ -34,6 +33,7 @@ class TestRecognizeApi:
         assert resp.get_json()["success"] is False
         assert "请上传图片" in resp.get_json()["message"]
 
+    @pytest.mark.inference
     def test_recognize_returns_top3_structure(self, client, tiny_image):
         """完整识别管线：Top3 结构 + 知识库ID + 可选结果图。"""
         resp = client.post(
@@ -56,6 +56,7 @@ class TestRecognizeApi:
         assert isinstance(data["plate_crop"], dict)
         assert isinstance(data["image_selection"], dict)
 
+    @pytest.mark.inference
     def test_recognize_writes_audit_log(self, app, client, tiny_image):
         from app.models.user import AuditLog
         client.post("/api/v1/recognize", data=multipart_image(tiny_image), headers=AUTH)

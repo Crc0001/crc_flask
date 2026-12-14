@@ -366,6 +366,9 @@ class TestHomeWorkspace:
         manifest = json.loads((static_root / "vendor/motion/manifest.json").read_text(encoding="utf-8"))
         payload = super_client.get(asset_paths[0]).data
         assert hashlib.sha256(payload).hexdigest() == manifest["sha256"]
+        icons = json.loads((static_root / "vendor/lucide/source.json").read_text(encoding="utf-8"))
+        template = (static_root.parent / "templates/_icons.html").read_bytes()
+        assert hashlib.sha256(template).hexdigest() == icons["template_sha256"]
 
     def test_anonymous_home_redirects_to_login(self, client):
         response = client.get("/")

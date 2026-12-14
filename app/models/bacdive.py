@@ -1,5 +1,11 @@
 from app.extensions import db
-from app.services.knowledge_search import FULLTEXT_COLUMN_NAMES, FULLTEXT_INDEX_NAME
+
+
+FULLTEXT_INDEX_NAME = "ft_bacdive_search"
+FULLTEXT_COLUMN_NAMES = (
+    "species_name", "species_name_zh", "full_scientific_name", "strain_designation",
+    "dsm_number", "description", "keywords",
+)
 
 
 class BacdiveRecord(db.Model):

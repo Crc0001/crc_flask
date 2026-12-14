@@ -37,6 +37,60 @@ def test_explicit_vendor_bind_override_is_preserved(monkeypatch, tmp_path):
     assert namespace["Config"].SERVER_HOST == "10.20.30.40"
 
 
+@pytest.mark.parametrize("role,missing", [
+    ("vendor", "SECRET_KEY"),
+    ("client", "SQLALCHEMY_DATABASE_URI"),
+    ("client", "HWISHAI_API_TOKEN"),
+    ("client", "HWISHAI_API_BASE_URL"),
+    ("vendor", "HWISHAI_APP_ROLE"),
+])
+def test_invalid_entrypoint_never_initializes_database(monkeypatch, tmp_path, capsys, role, missing):
+    from app import server
+
+    settings = {
+        "HWISHAI_APP_ROLE": role, "SECRET_KEY": "fixture-session-key",
+        "SQLALCHEMY_DATABASE_URI": "sqlite://", "HWISHAI_API_TOKEN": "fixture-token",
+        "HWISHAI_API_BASE_URL": "https://example.invalid",
+    }
+    settings[missing] = "client" if missing == "HWISHAI_APP_ROLE" else ""
+    for key, value in settings.items():
+        monkeypatch.setenv(key, value)
+    root = Path(__file__).resolve().parents[1]
+    source = root / "app" / "config.py"
+    namespace = {"__file__": str(tmp_path / "app" / "config.py"), "__name__": "isolated_config"}
+    exec(compile(source.read_bytes(), str(source), "exec"), namespace)
+    monkeypatch.setattr(server, "Config", namespace["Config"])
+    monkeypatch.setattr(server, "create_app", lambda: pytest.fail("invalid settings reached bootstrap"))
+    with pytest.raises(SystemExit) as error:
+        runpy.run_path(str(root / f"run_{role}.py"), run_name="__main__")
+    assert error.value.code == 1
+    assert missing in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("role,threads", [("vendor", 4), ("client", 8)])
+def test_production_entrypoints_keep_server_options(monkeypatch, role, threads):
+    from types import SimpleNamespace
+    from app import server
+    from app.services.connection_guard import create_guarded_server
+
+    monkeypatch.setenv("HWISHAI_APP_ROLE", role)
+    config = SimpleNamespace(
+        APP_ROLE=role, SECRET_KEY_EXPLICIT=True, SQLALCHEMY_DATABASE_URI_EXPLICIT=True,
+        SQLALCHEMY_DATABASE_URI="sqlite://", HWISHAI_API_BASE_URL_EXPLICIT=True,
+        HWISHAI_API_BASE_URL="https://example.invalid", HWISHAI_API_TOKEN_EXPLICIT=True,
+        HWISHAI_API_TOKEN="fixture-token" if role == "client" else "",
+    )
+    application = SimpleNamespace(config={"APP_ROLE": role, "SERVER_HOST": "127.0.0.1", "SERVER_PORT": 9876})
+    calls = []
+    monkeypatch.setattr(server, "Config", config)
+    monkeypatch.setattr(server, "create_app", lambda: application)
+    monkeypatch.setattr(server, "serve", lambda app, **options: calls.append((app, options)))
+    result = runpy.run_path(str(Path(__file__).resolve().parents[1] / f"run_{role}.py"), run_name="__main__")
+    assert result["app"] is application
+    assert calls == [(application, {"host": "127.0.0.1", "port": 9876, "threads": threads,
+                                    "_server": create_guarded_server})]
+
+
 @pytest.mark.parametrize("host", ["127.0.0.1", "10.20.30.40"])
 def test_development_entrypoint_uses_configured_bind(monkeypatch, host):
     import app as app_module

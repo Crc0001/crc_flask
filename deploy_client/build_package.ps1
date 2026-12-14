@@ -36,7 +36,17 @@ function Assert-DistChild($Path) {
 try {
 
 Write-Host "Copying app code (excluding caches, upload/result dirs, model weights and vendor-only/dev-only files) ..."
-robocopy (Join-Path $repo "app") (Join-Path $dist "app") /E /XD __pycache__ weights uploads results maldi_uploads maldi_results downloade /XF *.pyc jpg_blob.py recognition.py yolo_service.py | Out-Null
+$excludedDirs = @("__pycache__", "weights", "uploads", "results", "maldi_uploads", "maldi_results", "downloade", "instance")
+# The same basename can occur in both routes and services. These modules and
+# assets belong only to features that are never registered on the client.
+$excludedFiles = @(
+    "*.pyc", ".env", ".env.*", "jpg_blob.py",
+    "recognition.py", "yolo_service.py", "tile_selection.py", "crop_plate_batch.py",
+    "maldi_matching.py", "spectrum_plot.py", "knowledge_catalog.py",
+    "card.py", "card_alignment.py", "card_analysis.py",
+    "card_analysis.html", "card_analysis.css", "card_analysis.js"
+)
+robocopy (Join-Path $repo "app") (Join-Path $dist "app") /E /XJ /XD @excludedDirs /XF @excludedFiles | Out-Null
 if ($LASTEXITCODE -ge 8) { Write-Error "robocopy app failed" }
 
 New-Item -ItemType Directory -Force -Path (Join-Path $dist "app\static\uploads"), (Join-Path $dist "app\static\results") | Out-Null

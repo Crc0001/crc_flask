@@ -1,0 +1,8 @@
+{% for local_record in local_records %}
+<article class="record-card" aria-label="{{ local_record.source_code }} {{ local_record.name }}">
+    <div class="record-card-top"><span class="domain-badge">{{ '研究批次' if local_record.kind == 'batch' else '既有记录' }}</span><span class="local-badge">我的私有库</span></div>
+    <div class="record-title"><h3>{{ local_record.scientific_name or local_record.name }}</h3><p class="chinese-name">{{ local_record.name }}</p><p>{{ local_record.source_code }}</p></div>
+    <p class="record-description">{% if local_record.kind == 'batch' %}{{ local_record.identity_label }}；本地培养资料与代表图已保存。{% else %}本地菌株资料，可查看培养记录、图像和相关参考信息。{% endif %}</p>
+    <a class="detail-link" href="{{ local_record.detail_url }}">查看完整资料 <span aria-hidden="true">→</span></a>
+</article>
+{% endfor %}

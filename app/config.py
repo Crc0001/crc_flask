@@ -1,6 +1,7 @@
 import json
 import os
 import secrets
+from datetime import timedelta
 
 BASE_DIR = os.path.abspath(os.path.dirname(__file__))
 PROJECT_ROOT = os.path.dirname(BASE_DIR)
@@ -98,7 +99,7 @@ class Config:
     APP_VERSION = _get("HWISHAI_APP_VERSION", "1.0.0")
     # 会话密钥：每台部署在 instance/config.py 里放随机值（python -c "import secrets;print(secrets.token_hex(32))"）。
     # 未显式配置时退回"进程级随机值"：会话不可伪造，但每次重启会失效（生产入口会拒绝启动）。
-    SECRET_KEY_EXPLICIT = _explicit("SECRET_KEY")
+    SECRET_KEY_EXPLICIT = bool(_get("SECRET_KEY", ""))
     SECRET_KEY = _get("SECRET_KEY", "") or secrets.token_hex(32)
 
     SQLALCHEMY_DATABASE_URI_EXPLICIT = _explicit("SQLALCHEMY_DATABASE_URI")
@@ -116,7 +117,9 @@ class Config:
     SESSION_COOKIE_SAMESITE = "Lax"
     # 内网默认 HTTP 明文，Secure 置位会导致会话 Cookie 无法传输；接入 HTTPS 中继后置 1。
     SESSION_COOKIE_SECURE = _get("SESSION_COOKIE_SECURE", "0") == "1"
+    PERMANENT_SESSION_LIFETIME = timedelta(hours=8)
     REMEMBER_COOKIE_HTTPONLY = True
+    REMEMBER_COOKIE_DURATION = timedelta(days=14)
 
     # ---- 进程内限流（元组 = (窗口内次数上限, 窗口秒数)，0 表示不限） ----
     # 登录：每 IP 请求次数上限（防表单轰炸）
@@ -149,7 +152,7 @@ class Config:
     )
 
     # ---- 首次启动自动创建的初始账号 ----
-    # 安全策略：账号不存在且密码未显式配置时，_bootstrap_accounts 会拒绝创建（见 app/__init__.py）。
+    # 安全策略：账号不存在且密码未显式配置时，bootstrap_accounts 会拒绝创建（见 app/bootstrap.py）。
     BOOTSTRAP_SUPERADMIN_USERNAME = _get("BOOTSTRAP_SUPERADMIN_USERNAME", "hwishai")
     BOOTSTRAP_SUPERADMIN_PASSWORD_EXPLICIT = _explicit("BOOTSTRAP_SUPERADMIN_PASSWORD")
     BOOTSTRAP_SUPERADMIN_PASSWORD = _get("BOOTSTRAP_SUPERADMIN_PASSWORD", "")

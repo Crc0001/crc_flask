@@ -1,0 +1,97 @@
+{% extends "layout.html" %}
+{% block title %}检测资料 · {{ sample.sample_code or sample.id }}{% endblock %}
+
+{% block extra_css %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/strain_db.css', v='report-evidence') }}">
+{% endblock %}
+
+{% macro percent(value) %}
+    {{ '%.2f%%'|format(value * 100) if value is number else '—' }}
+{% endmacro %}
+
+{% block content %}
+<main class="sample-evidence" aria-labelledby="evidence-title">
+    <a href="{{ url_for('strain_db.index') }}">← 返回菌种数据库</a>
+    <header>
+        <h1 id="evidence-title">检测资料</h1>
+        <dl class="evidence-summary">
+            <div><dt>样品编号</dt><dd>{{ sample.sample_code or '—' }}</dd></div>
+            <div><dt>最终菌种</dt><dd>{{ sample.final_strain_name or '—' }}</dd></div>
+            <div><dt>最近检测时间</dt><dd>{{ sample.last_detect_time.strftime('%Y-%m-%d %H:%M') if sample.last_detect_time else '—' }}</dd></div>
+        </dl>
+    </header>
+
+    {% if not archive_available %}
+    <p class="evidence-note">检测资料暂不可用，请联系管理员完成数据库升级。</p>
+    {% elif not archive and not sample.mass_spectrum %}
+    <p class="evidence-note">这条记录暂无归档的检测资料。</p>
+    {% endif %}
+
+    {% if archive %}
+    <section class="evidence-card" aria-labelledby="evidence-image-title">
+        <h2 id="evidence-image-title">样本原图</h2>
+        {% if archive.image_name %}
+            {% set image_url = url_for('strain_db.evidence_file', sample_id=sample.id, file_type='image') %}
+            <img class="evidence-image" src="{{ image_url }}" alt="样本原始图像" loading="lazy">
+            <p><a href="{{ image_url }}" target="_blank" rel="noopener">查看原图</a> · {{ archive.image_name }}</p>
+        {% else %}
+            <p class="evidence-note">未保存原图。</p>
+        {% endif %}
+        {% if archive.detection_result %}
+        <h3>报告结论</h3>
+        <p class="evidence-conclusion">{{ archive.detection_result }}</p>
+        {% endif %}
+    </section>
+    {% endif %}
+
+    {% if archive or sample.mass_spectrum %}
+    <section class="evidence-card" aria-labelledby="evidence-tof-title">
+        <h2 id="evidence-tof-title">MALDI-TOF</h2>
+        {% if archive and archive.tof_name %}
+            <p><a href="{{ url_for('strain_db.evidence_file', sample_id=sample.id, file_type='tof') }}">下载 TOF 原始 TXT</a> · {{ archive.tof_name }}</p>
+        {% endif %}
+        {% if sample.mass_spectrum %}
+            <img class="evidence-image" src="{{ url_for('strain_db.get_mass_spectrum', sample_id=sample.id) }}" alt="保存的 MALDI-TOF 图谱" loading="lazy">
+        {% endif %}
+        {% if archive and archive.maldi_candidates %}
+            <div class="evidence-table" role="region" aria-label="TOF 匹配结果" tabindex="0">
+                <table>
+                    <thead><tr><th scope="col">菌种</th><th scope="col">学名</th><th scope="col">综合得分</th><th scope="col">余弦相似度</th><th scope="col">查询覆盖率</th><th scope="col">参考覆盖率</th><th scope="col">匹配峰数</th></tr></thead>
+                    <tbody>
+                    {% for match in archive.maldi_candidates %}
+                        <tr><td>{{ match.strain_name or '—' }}</td><td>{{ match.scientific_name or '—' }}</td><td>{{ percent(match.score) }}</td><td>{{ percent(match.cosine_sim) }}</td><td>{{ percent(match.query_coverage) }}</td><td>{{ percent(match.ref_coverage) }}</td><td>{{ match.matched_count if match.matched_count is number else '—' }}</td></tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        {% else %}
+            <p class="evidence-note">未保存 TOF 匹配结果。</p>
+        {% endif %}
+    </section>
+    {% endif %}
+
+    {% if archive %}
+    <section class="evidence-card" aria-labelledby="evidence-sequence-title">
+        <h2 id="evidence-sequence-title">16S 序列与比对结果</h2>
+        {% if archive.sequence_16s %}
+            <p>查询序列 · {{ archive.sequence_16s|length }} bp</p>
+            <pre class="evidence-sequence">{{ archive.sequence_16s }}</pre>
+        {% endif %}
+        {% if archive.result_16s %}
+            <div class="evidence-table" role="region" aria-label="16S 比对结果" tabindex="0">
+                <table>
+                    <thead><tr><th scope="col">菌种</th><th scope="col">学名</th><th scope="col">相似度</th><th scope="col">最长匹配（bp）</th><th scope="col">查询长度（bp）</th><th scope="col">参考长度（bp）</th></tr></thead>
+                    <tbody>
+                    {% for match in archive.result_16s %}
+                        <tr><td>{{ match.strain_name or '—' }}</td><td>{{ match.scientific_name or '—' }}</td><td>{{ percent(match.similarity) }}</td><td>{{ match.match_length if match.match_length is number else '—' }}</td><td>{{ match.query_length if match.query_length is number else '—' }}</td><td>{{ match.ref_length if match.ref_length is number else '—' }}</td></tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        {% else %}
+            <p class="evidence-note">未保存 16S 比对结果。</p>
+        {% endif %}
+    </section>
+    {% endif %}
+</main>
+{% endblock %}
